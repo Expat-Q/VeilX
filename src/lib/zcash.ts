@@ -29,8 +29,8 @@ export interface ZcashNetworkConfig {
 export const NETWORK_CONFIGS: Record<"mainnet" | "testnet", ZcashNetworkConfig> = {
   mainnet: {
     network: "mainnet",
-    consensusBranchId: 0x37a5165b,
-    consensusBranchIdHex: "37a5165b",
+    consensusBranchId: 0x77190ad9, // Zcash NU7 Mainnet Consensus Branch ID
+    consensusBranchIdHex: "77190ad9",
     versionGroupId: 0xd884b698,
     transparentPrefix: {
       p2pkh: [0x1c, 0xb8],
@@ -42,8 +42,8 @@ export const NETWORK_CONFIGS: Record<"mainnet" | "testnet", ZcashNetworkConfig> 
   },
   testnet: {
     network: "testnet",
-    consensusBranchId: 0xb5fbcc0c,
-    consensusBranchIdHex: "b5fbcc0c",
+    consensusBranchId: 0x77190ad9, // Zcash NU7 Testnet Consensus Branch ID
+    consensusBranchIdHex: "77190ad9",
     versionGroupId: 0x26a7270a,
     transparentPrefix: {
       p2pkh: [0x1d, 0x25],

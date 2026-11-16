@@ -7,6 +7,7 @@ use sha2::{Digest, Sha256};
 
 pub const TESTNET_IRONWOOD_BRANCH_ID: u32 = 0x37A5165B;
 pub const TESTNET_NU7_BRANCH_ID: u32 = 0x77190AD9;
+pub const MAINNET_NU7_BRANCH_ID: u32 = 0x77190AD9;
 pub const MAINNET_NU5_BRANCH_ID: u32 = 0xC2D6D0B4;
 
 pub const TX_VERSION_5_HEADER: [u8; 4] = [0x05, 0x00, 0x00, 0x80]; // v5 + overwintered
