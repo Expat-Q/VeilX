@@ -88,9 +88,36 @@ export async function POST(req: NextRequest) {
     } else if (paylinkSlug) {
       itemType = "paylink";
       entityId = paylinkSlug;
+      const existing = await db.collection("paymentlinks").findOne({ slug: paylinkSlug });
+      if (!existing) {
+        return NextResponse.json<PcztFinalizeResponse>(
+          { success: false, error: "PayLink not found." },
+          { status: 404 }
+        );
+      }
+      if (existing.forwardTxid) {
+        return NextResponse.json<PcztFinalizeResponse>(
+          { success: false, error: "PayLink has already been forwarded or cannot be settled." },
+          { status: 409 }
+        );
+      }
+      if (!existing.paidTxid && !existing.fundingTxid) {
+        return NextResponse.json<PcztFinalizeResponse>(
+          { success: false, error: "PayLink has not received a confirmed transaction yet." },
+          { status: 400 }
+        );
+      }
+      if (!["SETTLING", "PAID", "FORWARD_PENDING"].includes(existing.status)) {
+        return NextResponse.json<PcztFinalizeResponse>(
+          { success: false, error: `PayLink is in status '${existing.status}' and cannot be settled.` },
+          { status: 400 }
+        );
+      }
+
       itemDoc = await db.collection("paymentlinks").findOneAndUpdate(
         {
           slug: paylinkSlug,
+          status: existing.status,
           forwardTxid: { $exists: false },
         },
         {
@@ -111,9 +138,36 @@ export async function POST(req: NextRequest) {
     } else if (requestId) {
       itemType = "request";
       entityId = requestId;
+      const existing = await db.collection("paymentrequests").findOne({ _id: new ObjectId(requestId) });
+      if (!existing) {
+        return NextResponse.json<PcztFinalizeResponse>(
+          { success: false, error: "Payment request not found." },
+          { status: 404 }
+        );
+      }
+      if (existing.forwardTxid) {
+        return NextResponse.json<PcztFinalizeResponse>(
+          { success: false, error: "Payment request has already been forwarded or cannot be settled." },
+          { status: 409 }
+        );
+      }
+      if (!existing.paidTxid && !existing.fundingTxid) {
+        return NextResponse.json<PcztFinalizeResponse>(
+          { success: false, error: "Payment request has not received a confirmed transaction yet." },
+          { status: 400 }
+        );
+      }
+      if (!["SETTLING", "FULFILLED", "PAID", "FORWARD_PENDING"].includes(existing.status)) {
+        return NextResponse.json<PcztFinalizeResponse>(
+          { success: false, error: `Payment request is in status '${existing.status}' and cannot be settled.` },
+          { status: 400 }
+        );
+      }
+
       itemDoc = await db.collection("paymentrequests").findOneAndUpdate(
         {
           _id: new ObjectId(requestId),
+          status: existing.status,
           forwardTxid: { $exists: false },
         },
         {
@@ -422,12 +476,12 @@ async function rollbackItemState(db: any, itemType: "tip" | "paylink" | "request
     } else if (itemType === "paylink") {
       await db.collection("paymentlinks").updateOne(
         { slug: entityId },
-        { $set: { status: "FORWARD_PENDING", payoutError: errorMsg || null } }
+        { $set: { status: "SETTLING", payoutError: errorMsg || null } }
       );
     } else {
       await db.collection("paymentrequests").updateOne(
         { _id: new ObjectId(entityId) },
-        { $set: { status: "FORWARD_PENDING", payoutError: errorMsg || null } }
+        { $set: { status: "SETTLING", payoutError: errorMsg || null } }
       );
     }
   } catch (err) {
@@ -445,12 +499,12 @@ async function suspendItemState(db: any, itemType: "tip" | "paylink" | "request"
     } else if (itemType === "paylink") {
       await db.collection("paymentlinks").updateOne(
         { slug: entityId },
-        { $set: { status: "FORWARD_PENDING", payoutError: reason } }
+        { $set: { status: "SETTLING", payoutError: reason } }
       );
     } else {
       await db.collection("paymentrequests").updateOne(
         { _id: new ObjectId(entityId) },
-        { $set: { status: "FORWARD_PENDING", payoutError: reason } }
+        { $set: { status: "SETTLING", payoutError: reason } }
       );
     }
   } catch (err) {

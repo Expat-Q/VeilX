@@ -39,6 +39,7 @@ export default function RequestDetailsPage() {
   const [isSubmittingManual, setIsSubmittingManual] = useState(false);
   const [manualError, setManualError] = useState<string | null>(null);
   const [showManualHandoff, setShowManualHandoff] = useState(false);
+  const [currentUsername, setCurrentUsername] = useState<string | null>(null);
 
   const { formatZecToUsd } = useZecPrice();
 
@@ -55,6 +56,17 @@ export default function RequestDetailsPage() {
     confirmations?: number;
     forwardTxid?: string;
   } | null>(null);
+
+  useEffect(() => {
+    fetch("/api/auth/me")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data?.user?.xUsername) {
+          setCurrentUsername(data.user.xUsername.replace("@", "").toLowerCase());
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     if (!requestId) return;
@@ -186,6 +198,12 @@ export default function RequestDetailsPage() {
   }
 
   const request = requestData;
+
+  const normalizedTarget = request.targetUsernameSnapshot?.replace("@", "").toLowerCase();
+  const normalizedRequester = request.requesterUsernameSnapshot?.replace("@", "").toLowerCase();
+  const canCancelRequest = Boolean(
+    currentUsername && (currentUsername === normalizedTarget || currentUsername === normalizedRequester)
+  );
 
   return (
     <div className="min-h-screen bg-butter-100 flex flex-col items-center justify-center p-4 sm:p-6 text-left">
@@ -446,20 +464,22 @@ export default function RequestDetailsPage() {
               )}
             </div>
 
-            {/* Decline Option */}
-            <div className="pt-1 text-center">
-              <Button
-                onClick={handleDecline}
-                variant="ghost"
-                className="w-full text-xs text-rose-600 hover:text-rose-700 hover:bg-rose-50 h-9 cursor-pointer"
-                isLoading={isDeclining}
-              >
-                Decline / Cancel Request
-              </Button>
-              {declineError && (
-                <p className="text-[11px] text-rose-600 mt-1 font-medium">{declineError}</p>
-              )}
-            </div>
+            {/* Decline Option — only visible to the requester or designated target */}
+            {canCancelRequest && (
+              <div className="pt-1 text-center">
+                <Button
+                  onClick={handleDecline}
+                  variant="ghost"
+                  className="w-full text-xs text-rose-600 hover:text-rose-700 hover:bg-rose-50 h-9 cursor-pointer"
+                  isLoading={isDeclining}
+                >
+                  Decline / Cancel Request
+                </Button>
+                {declineError && (
+                  <p className="text-[11px] text-rose-600 mt-1 font-medium">{declineError}</p>
+                )}
+              </div>
+            )}
           </div>
         ) : (
           /* ========================================================== */

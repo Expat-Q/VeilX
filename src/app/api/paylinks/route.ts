@@ -44,8 +44,22 @@ export async function POST(req: NextRequest) {
     if (!user) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
-    const body = await req.json();
+    const body = await req.json().catch(() => ({}));
     const { title, amountZec, recipientShieldedUa } = body;
+
+    if (typeof title !== "string" || !title.trim()) {
+      return NextResponse.json(
+        { error: "PayLink title is required." },
+        { status: 400 }
+      );
+    }
+
+    if (typeof recipientShieldedUa !== "string" || !recipientShieldedUa.trim()) {
+      return NextResponse.json(
+        { error: "Recipient shielded Zcash address is required." },
+        { status: 400 }
+      );
+    }
 
     const parsedAmount = typeof amountZec === "number" ? amountZec : parseFloat(amountZec);
     if (isNaN(parsedAmount) || !isFinite(parsedAmount) || parsedAmount < 0.0002) {

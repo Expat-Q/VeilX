@@ -113,6 +113,13 @@ export async function POST(req: NextRequest) {
         );
       }
 
+      if (paylink.status === "CANCELLED") {
+        return NextResponse.json<PcztPrepareResponse>(
+          { success: false, error: "PayLink has been cancelled." },
+          { status: 400 }
+        );
+      }
+
       if (!paylink.paidTxid && !paylink.fundingTxid) {
         return NextResponse.json<PcztPrepareResponse>(
           { success: false, error: "PayLink has not received a confirmed transaction yet." },
@@ -143,6 +150,13 @@ export async function POST(req: NextRequest) {
         return NextResponse.json<PcztPrepareResponse>(
           { success: false, error: "Payment request not found" },
           { status: 404 }
+        );
+      }
+
+      if (request.status === "CANCELLED") {
+        return NextResponse.json<PcztPrepareResponse>(
+          { success: false, error: "Payment request has been cancelled." },
+          { status: 400 }
         );
       }
 

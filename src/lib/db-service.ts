@@ -1942,8 +1942,8 @@ export const dbService = {
    * Rejects/cancels a payment request.
    * Enforces that only the target recipient or requester can cancel the request.
    */
-  async rejectRequest(params: { id: string; userXUserId?: string; userUsername?: string }) {
-    const { id, userXUserId, userUsername } = params;
+  async rejectRequest(params: { id: string; userId?: string; userXUserId?: string; userUsername?: string }) {
+    const { id, userId, userXUserId, userUsername } = params;
     const request = await this.getRequestById(id);
     if (!request) throw new Error("REQUEST_NOT_FOUND");
     if (request.status === "CANCELLED") return request;
@@ -1955,17 +1955,28 @@ export const dbService = {
     const cleanTarget = request.targetUsernameSnapshot?.toLowerCase();
     const cleanRequester = request.requesterUsernameSnapshot?.toLowerCase();
 
+    const isRequesterById = Boolean(
+      userId && request.requesterUserId && userId === request.requesterUserId.toString()
+    );
+    const isTargetById = Boolean(
+      userXUserId &&
+        request.targetXUserId &&
+        !request.targetXUserId.startsWith("mock_") &&
+        userXUserId === request.targetXUserId
+    );
+
     const isAuthorized =
-      (userXUserId && (userXUserId === request.targetXUserId || userXUserId === request.requesterUserId?.toString())) ||
-      (cleanUser && (cleanUser === cleanTarget || cleanUser === cleanRequester));
+      isRequesterById ||
+      isTargetById ||
+      Boolean(cleanUser && (cleanUser === cleanTarget || cleanUser === cleanRequester));
 
     if (!isAuthorized) {
       throw new Error("UNAUTHORIZED: Only the target recipient or requester can reject this payment request.");
     }
 
     const isTarget =
-      (cleanUser && cleanUser === cleanTarget) ||
-      (userXUserId && userXUserId === request.targetXUserId);
+      isTargetById ||
+      Boolean(cleanUser && cleanUser === cleanTarget && !isRequesterById && cleanUser !== cleanRequester);
     const cancelledByRole: "target" | "requester" = isTarget ? "target" : "requester";
     const cancelledByUsername = cleanUser || userUsername || (isTarget ? request.targetUsernameSnapshot : request.requesterUsernameSnapshot);
 
