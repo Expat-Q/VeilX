@@ -4,6 +4,7 @@ import React, { useState } from "react";
 import Link from "next/link";
 import { ArrowRight, Menu, X, Shield } from "lucide-react";
 import { Button } from "@/components/ui/Button";
+import { ThemeToggle } from "@/components/ui/ThemeToggle";
 
 export interface NavbarProps {
   user?: {
@@ -22,7 +23,7 @@ export function Navbar({ user, onLogin, onLogout, onOpenTip }: NavbarProps) {
   const isMainnet = network === "mainnet";
 
   return (
-    <header className="w-full bg-butter-100/95 backdrop-blur-md border-b border-butter-300 transition-all z-40 relative">
+    <header className="w-full bg-butter-100 backdrop-blur-md border-b border-butter-300 transition-all z-40 relative">
       <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 sm:h-20 flex items-center justify-between gap-4">
         {/* Brand Logo & Network Badge */}
         <div className="flex items-center gap-3 shrink-0">
@@ -47,7 +48,7 @@ export function Navbar({ user, onLogin, onLogout, onOpenTip }: NavbarProps) {
         </div>
 
         {/* Center Floating Pill Menu (Desktop) */}
-        <nav className="hidden md:flex items-center gap-1 bg-white/90 border border-butter-300/80 rounded-full px-4 py-1.5 shadow-subtle">
+        <nav className="hidden md:flex items-center gap-1 bg-white border border-butter-300 rounded-full px-4 py-1.5 shadow-subtle">
           <Link
             href="#features"
             className="px-3.5 py-1.5 text-xs font-semibold text-brown-700 hover:text-brown-950 rounded-full hover:bg-butter-100 transition-all"
@@ -74,8 +75,9 @@ export function Navbar({ user, onLogin, onLogout, onOpenTip }: NavbarProps) {
           </Link>
         </nav>
 
-        {/* Right Action: Mobile Menu Icon on Mobile / Launch App on Desktop */}
-        <div className="flex items-center gap-3">
+        {/* Right Action: Theme Toggle + Mobile Menu Icon on Mobile / Launch App on Desktop */}
+        <div className="flex items-center gap-2 sm:gap-3">
+          <ThemeToggle compact />
           {/* Desktop Auth / Launch App */}
           <div className="hidden sm:flex items-center gap-3">
             {user ? (
