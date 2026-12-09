@@ -38,6 +38,10 @@ export default function PcztTestPage() {
       </div>
     );
   }
+  return <PcztTestWorkbench />;
+}
+
+function PcztTestWorkbench() {
   const [deviceStats, setDeviceStats] = useState<{
     cores: number;
     platform: string;
