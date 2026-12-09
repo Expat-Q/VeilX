@@ -483,7 +483,7 @@ pub fn build_and_prove_orchard_spend(
 
     // 5. Compute V6 Sighash & TxId if expiry_height is provided
     let (sighash, txid_hex) = if let Some(expiry) = expiry_height {
-        let cb_id = consensus_branch_id.unwrap_or(0x37a5165b);
+        let cb_id = consensus_branch_id.unwrap_or(0x77190ad9);
         let lt = lock_time.unwrap_or(0);
 
         let mut header_data = Vec::with_capacity(20);

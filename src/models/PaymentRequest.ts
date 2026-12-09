@@ -29,7 +29,7 @@ export interface IPaymentRequest extends Document {
 
 const PaymentRequestSchema = new Schema<IPaymentRequest>(
   {
-    requesterUserId: { type: Schema.Types.ObjectId, ref: "User", required: false },
+    requesterUserId: { type: Schema.Types.ObjectId, ref: "User", required: false, index: true },
     requesterUsernameSnapshot: { type: String, required: true },
     targetXUserId: { type: String, required: true, index: true },
     targetUsernameSnapshot: { type: String, required: true },
@@ -51,6 +51,7 @@ const PaymentRequestSchema = new Schema<IPaymentRequest>(
     payoutError: { type: String },
     paidTxid: {
       type: String,
+      unique: true,
       sparse: true,
       index: true,
       match: [

@@ -2,7 +2,6 @@
 
 import React, { useState, useEffect } from "react";
 import { Navbar } from "@/components/layout/Navbar";
-import { AppNavbar } from "@/components/layout/AppNavbar";
 import { MobileNav } from "@/components/layout/MobileNav";
 import { HeroSection } from "@/components/landing/HeroSection";
 import { EcosystemTicker } from "@/components/landing/EcosystemTicker";
@@ -11,6 +10,7 @@ import { ProductListSection } from "@/components/landing/ProductListSection";
 import { FAQSection } from "@/components/landing/FAQSection";
 import { Footer } from "@/components/landing/Footer";
 import { DashboardOverview } from "@/components/dashboard/DashboardOverview";
+import { DashboardSidebar, DashboardHub } from "@/components/dashboard/DashboardSidebar";
 import { TipModal } from "@/components/modals/TipModal";
 import { RequestModal } from "@/components/modals/RequestModal";
 import { PayLinkModal } from "@/components/modals/PayLinkModal";
@@ -24,10 +24,12 @@ export default function Home() {
     name: string;
     username: string;
     profileImageUrl?: string;
+    znsName?: string | null;
     referralCount?: number;
     referralRewardsZec?: number;
     referralPoints?: number;
   } | null>(null);
+  const [activeHub, setActiveHub] = useState<DashboardHub>("home");
 
   // Modal open states
   const [isLoginOpen, setIsLoginOpen] = useState(false);
@@ -37,8 +39,6 @@ export default function Home() {
   const [selectedClaimTip, setSelectedClaimTip] = useState<any | null>(null);
   const [isConnectedSuccessOpen, setIsConnectedSuccessOpen] = useState(false);
 
-  // Mobile active tab state
-  const [mobileTab, setMobileTab] = useState<"home" | "tips" | "requests" | "links" | "profile">("home");
   const [refreshKey, setRefreshKey] = useState(0);
 
   // Check current session on mount and detect OAuth connection success
@@ -66,6 +66,7 @@ export default function Home() {
             name: safeName,
             username: safeUsername,
             profileImageUrl: raw.profileImageUrl,
+            znsName: raw.znsName || null,
             referralCount: typeof raw.referralCount === "number" ? raw.referralCount : 0,
             referralRewardsZec: typeof raw.referralRewardsZec === "number" ? raw.referralRewardsZec : 0,
             referralPoints: typeof raw.referralPoints === "number" ? raw.referralPoints : 0,
@@ -85,21 +86,26 @@ export default function Home() {
   };
 
   return (
-    <div className="min-h-screen flex flex-col justify-between">
-      {/* Top Navbar: Guest Landing Navbar or Authenticated App Top Nav */}
+    <div className="min-h-screen flex flex-col justify-between bg-butter-100 text-brown-900">
+      {/* Top Navbar (Guests) or Sidebar Shell (Authenticated App) */}
       {!user ? (
         <Navbar
           onLogin={() => setIsLoginOpen(true)}
           onOpenTip={() => setIsTipOpen(true)}
         />
       ) : (
-        <ErrorBoundary fallbackTitle="Navbar Error">
-          <AppNavbar user={user} onLogout={handleLogout} />
+        <ErrorBoundary fallbackTitle="Sidebar Error">
+          <DashboardSidebar
+            activeHub={activeHub}
+            onSelectHub={setActiveHub}
+            user={user}
+            onLogout={handleLogout}
+          />
         </ErrorBoundary>
       )}
 
       {/* Main View: Landing Page or Authenticated Dashboard */}
-      <main className="flex-1 pb-16 md:pb-0">
+      <main className={`flex-1 ${user ? "lg:pl-56 pb-24 lg:pb-10" : "pb-16 md:pb-0"}`}>
         {!user ? (
           <div className="space-y-0">
             {/* 1. Hero Section */}
@@ -120,14 +126,34 @@ export default function Home() {
             <FAQSection onLaunchApp={() => setIsLoginOpen(true)} />
           </div>
         ) : (
-          <div className="py-4">
+          <div className="py-3 sm:py-5">
             <ErrorBoundary fallbackTitle="Dashboard Rendering Error">
               <DashboardOverview
                 key={refreshKey}
                 user={user}
-                onOpenTip={() => setIsTipOpen(true)}
-                onOpenRequest={() => setIsRequestOpen(true)}
-                onOpenPayLink={() => setIsPayLinkOpen(true)}
+                activeHub={activeHub}
+                onSelectHub={setActiveHub}
+                onOpenTip={() => {
+                  if (typeof window !== "undefined" && window.innerWidth >= 1024) {
+                    setActiveHub("send");
+                  } else {
+                    setIsTipOpen(true);
+                  }
+                }}
+                onOpenRequest={() => {
+                  if (typeof window !== "undefined" && window.innerWidth >= 1024) {
+                    setActiveHub("receive");
+                  } else {
+                    setIsRequestOpen(true);
+                  }
+                }}
+                onOpenPayLink={() => {
+                  if (typeof window !== "undefined" && window.innerWidth >= 1024) {
+                    setActiveHub("receive");
+                  } else {
+                    setIsPayLinkOpen(true);
+                  }
+                }}
                 onOpenClaim={(tip) => setSelectedClaimTip(tip)}
                 onLogout={handleLogout}
               />
@@ -142,14 +168,8 @@ export default function Home() {
       {/* Mobile Bottom Navigation Bar (Only in Authenticated App Mode) */}
       {user && (
         <MobileNav
-          activeTab={mobileTab}
-          onSelectTab={(tab) => {
-            setMobileTab(tab);
-            if (tab === "tips") setIsTipOpen(true);
-            if (tab === "requests") setIsRequestOpen(true);
-            if (tab === "links") setIsPayLinkOpen(true);
-          }}
-          onOpenTip={() => setIsTipOpen(true)}
+          activeHub={activeHub}
+          onSelectHub={setActiveHub}
         />
       )}
 
@@ -167,7 +187,6 @@ export default function Home() {
         isOpen={isTipOpen}
         onClose={() => {
           setIsTipOpen(false);
-          setMobileTab("home");
         }}
       />
 
@@ -175,7 +194,6 @@ export default function Home() {
         isOpen={isRequestOpen}
         onClose={() => {
           setIsRequestOpen(false);
-          setMobileTab("home");
         }}
       />
 
@@ -183,7 +201,6 @@ export default function Home() {
         isOpen={isPayLinkOpen}
         onClose={() => {
           setIsPayLinkOpen(false);
-          setMobileTab("home");
         }}
       />
 
@@ -192,7 +209,6 @@ export default function Home() {
         tip={selectedClaimTip}
         onClose={() => {
           setSelectedClaimTip(null);
-          setMobileTab("home");
           setRefreshKey((k) => k + 1);
         }}
         onClaimSuccess={() => {

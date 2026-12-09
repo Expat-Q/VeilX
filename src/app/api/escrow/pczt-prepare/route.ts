@@ -77,9 +77,13 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      const isRecipient =
-        (tip.recipientXUserId && tip.recipientXUserId === user.xUserId) ||
-        (tip.recipientUsername && tip.recipientUsername.toLowerCase() === user.xUsername?.toLowerCase());
+      const hasNumericRecipientId =
+        typeof tip.recipientXUserId === "string" && /^\d+$/.test(tip.recipientXUserId);
+      const isRecipient = hasNumericRecipientId
+        ? tip.recipientXUserId === user.xUserId
+        : (tip.recipientXUserId && tip.recipientXUserId === user.xUserId) ||
+          (tip.recipientUsernameSnapshot &&
+            tip.recipientUsernameSnapshot.toLowerCase() === user.xUsername?.toLowerCase());
       if (!isRecipient) {
         return NextResponse.json<PcztPrepareResponse>(
           { success: false, error: "Unauthorized: You do not own this tip." },
@@ -113,6 +117,13 @@ export async function POST(req: NextRequest) {
         );
       }
 
+      if (paylink.status === "CANCELLED") {
+        return NextResponse.json<PcztPrepareResponse>(
+          { success: false, error: "PayLink has been cancelled." },
+          { status: 400 }
+        );
+      }
+
       if (!paylink.paidTxid && !paylink.fundingTxid) {
         return NextResponse.json<PcztPrepareResponse>(
           { success: false, error: "PayLink has not received a confirmed transaction yet." },
@@ -143,6 +154,13 @@ export async function POST(req: NextRequest) {
         return NextResponse.json<PcztPrepareResponse>(
           { success: false, error: "Payment request not found" },
           { status: 404 }
+        );
+      }
+
+      if (request.status === "CANCELLED") {
+        return NextResponse.json<PcztPrepareResponse>(
+          { success: false, error: "Payment request has been cancelled." },
+          { status: 400 }
         );
       }
 

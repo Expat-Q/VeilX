@@ -31,6 +31,13 @@ interface TestStep {
 }
 
 export default function PcztTestPage() {
+  if (process.env.NODE_ENV === "production") {
+    return (
+      <div className="min-h-screen bg-butter-100 text-brown-900 flex items-center justify-center p-6">
+        <p className="text-sm font-semibold">This developer test page is disabled in production.</p>
+      </div>
+    );
+  }
   const [deviceStats, setDeviceStats] = useState<{
     cores: number;
     platform: string;

@@ -26,7 +26,7 @@ export interface IPaymentLink extends Document {
 
 const PaymentLinkSchema = new Schema<IPaymentLink>(
   {
-    creatorUserId: { type: Schema.Types.ObjectId, ref: "User", required: false },
+    creatorUserId: { type: Schema.Types.ObjectId, ref: "User", required: false, index: true },
     creatorUsernameSnapshot: { type: String, required: true },
     slug: { type: String, required: true, unique: true, index: true },
     title: { type: String, required: true },
@@ -48,6 +48,7 @@ const PaymentLinkSchema = new Schema<IPaymentLink>(
     payoutError: { type: String },
     paidTxid: {
       type: String,
+      unique: true,
       sparse: true,
       index: true,
       match: [

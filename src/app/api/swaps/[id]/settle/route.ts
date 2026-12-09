@@ -1,11 +1,21 @@
 import { NextRequest, NextResponse } from "next/server";
 import { swapService } from "@/lib/swap-service";
+import { rateLimit, getClientIp } from "@/lib/rate-limit";
 
 export async function POST(
   req: NextRequest,
   { params }: { params: { id: string } }
 ) {
   try {
+    const ip = getClientIp(req);
+    const rl = rateLimit(`swap_settle_${ip}`, { limit: 20, windowMs: 60000 });
+    if (!rl.success) {
+      return NextResponse.json(
+        { error: `RATE_LIMIT_EXCEEDED: Too many settlement requests. Please retry in ${rl.resetSeconds}s.` },
+        { status: 429 }
+      );
+    }
+
     const orderId = params.id;
     if (!orderId) {
       return NextResponse.json({ error: "Swap order ID is required" }, { status: 400 });

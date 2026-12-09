@@ -36,6 +36,7 @@ import { InvoiceReceiptCard } from "@/components/ui/InvoiceReceiptCard";
 import { EvmAssetDropdown } from "@/components/ui/EvmAssetDropdown";
 import { EvmWalletCard } from "@/components/ui/EvmWalletCard";
 import { ZcashLogo } from "@/components/ui/CryptoLogos";
+import { ThemeToggle } from "@/components/ui/ThemeToggle";
 import {
   sendEvmPayment,
   connectInjectedWallet,
@@ -315,7 +316,7 @@ export default function DirectTipPage() {
     <div className="min-h-screen bg-butter-100 flex flex-col items-center justify-center p-4 sm:p-6 text-left">
       <div className="w-full max-w-md bg-white border border-butter-300 rounded-[32px] p-6 sm:p-7 shadow-modal space-y-6">
         {/* Header */}
-        <div className="flex items-center justify-between pb-4 border-b border-butter-200">
+        <div className="flex items-center justify-between gap-2 pb-4 border-b border-butter-200">
           <Link
             href="/"
             className="inline-flex items-center gap-1.5 text-xs font-semibold text-brown-600 hover:text-brown-950 transition-all"
@@ -323,9 +324,12 @@ export default function DirectTipPage() {
             <ArrowLeft className="w-4 h-4" />
             <span>Back to VeilX</span>
           </Link>
-          <span className="text-[11px] font-mono font-bold text-brown-900 bg-butter-50 px-2.5 py-0.5 rounded-full border border-butter-300">
-            Shielded Escrow
-          </span>
+          <div className="flex items-center gap-2">
+            <span className="text-[11px] font-mono font-semibold text-brown-900 bg-butter-50 px-2.5 py-0.5 rounded-full border border-butter-300">
+              Shielded Escrow
+            </span>
+            <ThemeToggle compact />
+          </div>
         </div>
 
         {/* User Badge */}
@@ -354,11 +358,11 @@ export default function DirectTipPage() {
               <label className="text-xs font-semibold text-brown-900 block">
                 Payment Asset
               </label>
-              <div className="grid grid-cols-2 gap-2 p-1 bg-butter-50 border border-butter-200 rounded-2xl">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 p-1 bg-butter-50 border border-butter-200 rounded-2xl">
                 <button
                   type="button"
                   onClick={() => setPayMethod("zec")}
-                  className={`py-2 px-3 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 ${
+                  className={`py-2.5 px-3 rounded-xl text-xs font-semibold transition-all flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer ${
                     payMethod === "zec"
                       ? "bg-brown-900 text-white shadow-subtle"
                       : "text-brown-700 hover:bg-butter-100"
@@ -366,7 +370,7 @@ export default function DirectTipPage() {
                 >
                   <ZcashLogo className="w-4 h-4 shrink-0" />
                   <span>Shielded ZEC</span>
-                  <span className="text-[10px] bg-white/20 px-1.5 py-0.2 rounded-full font-mono">
+                  <span className="text-[10px] bg-white/20 px-1.5 py-0.5 rounded-full font-mono shrink-0">
                     Native
                   </span>
                 </button>
@@ -374,16 +378,18 @@ export default function DirectTipPage() {
                 <button
                   type="button"
                   disabled
-                  className="py-2 px-3 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 opacity-60 cursor-not-allowed text-brown-400 bg-butter-50 border border-dashed border-butter-300"
-                  title="Cross-chain swap solver is currently undergoing upgrade"
+                  className="py-2.5 px-3 rounded-xl text-xs font-semibold transition-all flex items-center justify-center gap-1.5 whitespace-nowrap opacity-65 cursor-not-allowed text-brown-500 bg-butter-50 border border-dashed border-butter-300"
                 >
-                  <ArrowRightLeft className="w-3.5 h-3.5" />
+                  <ArrowRightLeft className="w-3.5 h-3.5 shrink-0" />
                   <span>Cross-Chain</span>
-                  <span className="text-[9px] bg-amber-100 text-amber-800 font-bold px-1.5 py-0.5 rounded-full border border-amber-300">
+                  <span className="text-[10px] bg-amber-100 text-amber-800 font-semibold px-2 py-0.5 rounded-full border border-amber-300 shrink-0">
                     Coming Soon
                   </span>
                 </button>
               </div>
+              <p className="text-[11px] text-brown-500">
+                Cross-chain tipping via NEAR Confidential Intents is coming soon.
+              </p>
             </div>
 
             {/* If Multi-Currency: EVM Wallet & Standard Dropdown */}
@@ -498,7 +504,7 @@ export default function DirectTipPage() {
             </div>
 
             {/* 30-Day Escrow Notice */}
-            <div className="p-3 bg-amber-50/80 rounded-2xl border border-amber-200/80 flex items-center gap-2.5 text-xs text-amber-950 shadow-subtle">
+            <div className="p-3 bg-amber-50 rounded-2xl border border-amber-200 flex items-center gap-2.5 text-xs text-amber-950 shadow-subtle">
               <Clock className="w-4 h-4 text-amber-700 shrink-0" />
               <div className="text-[11px] leading-tight">
                 <span className="font-bold block text-amber-950">

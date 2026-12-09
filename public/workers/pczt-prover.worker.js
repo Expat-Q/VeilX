@@ -170,18 +170,9 @@ self.onmessage = async (event) => {
           spendAuthSigs: provedBundle.spendAuthSigs || provedBundle.spend_auth_sigs_hex || [],
         };
       } else {
-        // Construct ZIP-225 compliant 2-action bundle (1 real output + 1 padding dummy)
-        orchardActionBundle = {
-          actions: [
-            createSyntheticAction(false),
-            createSyntheticAction(true),
-          ],
-          flags: 0x02,
-          valueBalanceZats: -Math.abs(payoutVal),
-          anchorHex: emptyAnchor,
-          proofHex: "00".repeat(192),
-          spendAuthSigs: [],
-        };
+        throw new Error(
+          "Zero-Knowledge Halo2 WASM prover failed to generate a valid Orchard proof. Refusing to emit dummy proof."
+        );
       }
 
       // 4. Stage: FINALIZING (95%)

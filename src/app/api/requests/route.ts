@@ -2,6 +2,9 @@ import { NextRequest, NextResponse } from "next/server";
 import { dbService } from "@/lib/db-service";
 import { getCurrentUser } from "@/lib/auth";
 import { zallet } from "@/lib/zcash";
+import { isZnsNameFormat, resolveUserBoundZnsPayoutAddress } from "@/lib/zns";
+import { lookupTwitterUser } from "@/lib/twitter";
+import { rateLimit, getClientIp } from "@/lib/rate-limit";
 
 export async function GET(req: NextRequest) {
   try {
@@ -45,8 +48,53 @@ export async function POST(req: NextRequest) {
     if (!user) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
-    const body = await req.json();
-    const { targetXUserId, targetUsername, amountZec, memo, recipientShieldedUa } = body;
+    const ip = getClientIp(req);
+    const rl = rateLimit(`create_req_${user.xUserId}_${ip}`, { limit: 20, windowMs: 60000 });
+    if (!rl.success) {
+      return NextResponse.json(
+        { error: `RATE_LIMIT_EXCEEDED: Too many requests. Retry in ${rl.resetSeconds}s.` },
+        { status: 429 }
+      );
+    }
+
+    const body = await req.json().catch(() => ({}));
+    const { targetUsername, amountZec, memo, recipientShieldedUa } = body;
+
+    if (typeof targetUsername !== "string" || !targetUsername.trim()) {
+      return NextResponse.json(
+        { error: "Target username is required." },
+        { status: 400 }
+      );
+    }
+
+    const cleanTarget = targetUsername.replace(/^@+/, "").trim();
+    let resolvedTargetXUserId: string | undefined;
+    try {
+      const targetProfile = await lookupTwitterUser(cleanTarget);
+      if (targetProfile?.xUserId) {
+        resolvedTargetXUserId = targetProfile.xUserId;
+      }
+    } catch {
+      // fallback to handle-based snapshot if X API is unavailable
+    }
+
+    let resolvedUa = typeof recipientShieldedUa === "string" ? recipientShieldedUa.trim() : "";
+    if (!resolvedUa || isZnsNameFormat(resolvedUa)) {
+      const bound = await resolveUserBoundZnsPayoutAddress(user.xUserId);
+      if (bound && (!resolvedUa || bound.znsName.toLowerCase() === resolvedUa.toLowerCase())) {
+        resolvedUa = bound.address;
+      } else if (!resolvedUa) {
+        return NextResponse.json(
+          { error: "Recipient shielded Zcash address or bound Zcash Name is required." },
+          { status: 400 }
+        );
+      } else {
+        return NextResponse.json(
+          { error: `Zcash Name '${resolvedUa}' is not bound to your VeilX account.` },
+          { status: 400 }
+        );
+      }
+    }
 
     const parsedAmount = typeof amountZec === "number" ? amountZec : parseFloat(amountZec);
     if (isNaN(parsedAmount) || !isFinite(parsedAmount) || parsedAmount < 0.0002) {
@@ -59,11 +107,11 @@ export async function POST(req: NextRequest) {
     const request = await dbService.createRequest({
       requesterUserId: user.userId,
       requesterUsername: user.xUsername,
-      targetXUserId,
-      targetUsername: targetUsername.trim(),
+      targetXUserId: resolvedTargetXUserId,
+      targetUsername: cleanTarget,
       amountZec: parsedAmount,
       memo: memo?.trim(),
-      recipientShieldedUa: recipientShieldedUa.trim(),
+      recipientShieldedUa: resolvedUa,
     });
 
     return NextResponse.json({ success: true, request });

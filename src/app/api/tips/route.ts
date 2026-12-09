@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { dbService } from "@/lib/db-service";
 import { getCurrentUser } from "@/lib/auth";
 import { lookupTwitterUser } from "@/lib/twitter";
+import { rateLimit, getClientIp } from "@/lib/rate-limit";
 
 export async function GET(req: NextRequest) {
   try {
@@ -19,9 +20,17 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
+    const ip = getClientIp(req);
+    const rl = rateLimit(`create_tip_${ip}`, { limit: 20, windowMs: 60000 });
+    if (!rl.success) {
+      return NextResponse.json(
+        { error: `RATE_LIMIT_EXCEEDED: Too many tip requests. Retry in ${rl.resetSeconds}s.` },
+        { status: 429 }
+      );
+    }
+
     const body = await req.json().catch(() => ({}));
     const {
-      recipientXUserId,
       recipientUsername,
       amountZec,
       isAnonymous = true,
@@ -43,29 +52,27 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const cleanUsername = recipientUsername.replace("@", "").trim();
-    let resolvedXUserId = recipientXUserId;
+    const cleanUsername = recipientUsername.replace(/^@+/, "").trim();
+    let resolvedXUserId: string | undefined;
 
-    if (!resolvedXUserId) {
-      try {
-        const twitterProfile = await lookupTwitterUser(cleanUsername);
-        if (twitterProfile?.xUserId) {
-          resolvedXUserId = twitterProfile.xUserId;
-        }
-      } catch (err) {
-        console.warn("Could not lookup numeric X user ID for recipient:", err);
+    try {
+      const twitterProfile = await lookupTwitterUser(cleanUsername);
+      if (twitterProfile?.xUserId) {
+        resolvedXUserId = twitterProfile.xUserId;
       }
+    } catch (err) {
+      console.warn("Could not lookup numeric X user ID for recipient:", err);
     }
 
     const user = await getCurrentUser();
 
     const tip = await dbService.createTip({
-      senderUserId: user?.userId,
-      senderUsername: user?.xUsername,
+      senderUserId: isAnonymous ? undefined : user?.userId,
+      senderUsername: isAnonymous ? undefined : user?.xUsername,
       recipientXUserId: resolvedXUserId || cleanUsername,
       recipientUsername: cleanUsername,
       amountZec: numericAmount,
-      isAnonymous,
+      isAnonymous: Boolean(isAnonymous),
       memo,
     });
 

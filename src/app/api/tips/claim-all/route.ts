@@ -3,6 +3,7 @@ import { dbService } from "@/lib/db-service";
 import { getCurrentUser } from "@/lib/auth";
 import { validateZcashAddress, ZCASH_NETWORK } from "@/lib/zcash";
 import { rateLimit, getClientIp } from "@/lib/rate-limit";
+import { isZnsNameFormat, resolveUserBoundZnsPayoutAddress } from "@/lib/zns";
 
 export const maxDuration = 120; // Allow sufficient time for sequential individual proof/disbursement sweep
 
@@ -33,18 +34,30 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 2. Validate Payload
+    // 2. Validate Payload (supports explicit UA or bound Zcash Name)
     const body = await req.json().catch(() => ({}));
-    const { recipientShieldedAddress } = body;
+    let cleanAddress =
+      typeof body.recipientShieldedAddress === "string"
+        ? body.recipientShieldedAddress.trim()
+        : "";
 
-    if (!recipientShieldedAddress || typeof recipientShieldedAddress !== "string" || !recipientShieldedAddress.trim()) {
-      return NextResponse.json(
-        { error: "Recipient shielded Zcash address is required." },
-        { status: 400 }
-      );
+    if (!cleanAddress || isZnsNameFormat(cleanAddress)) {
+      const bound = await resolveUserBoundZnsPayoutAddress(user.xUserId);
+      if (bound && (!cleanAddress || bound.znsName.toLowerCase() === cleanAddress.toLowerCase())) {
+        cleanAddress = bound.address;
+      } else if (!cleanAddress) {
+        return NextResponse.json(
+          { error: "Recipient shielded Zcash address or bound Zcash Name is required." },
+          { status: 400 }
+        );
+      } else {
+        return NextResponse.json(
+          { error: `Zcash Name '${cleanAddress}' is not bound to your VeilX account.` },
+          { status: 400 }
+        );
+      }
     }
 
-    const cleanAddress = recipientShieldedAddress.trim();
     if (!validateZcashAddress(cleanAddress, ZCASH_NETWORK)) {
       return NextResponse.json(
         { error: `Invalid Zcash address for network '${ZCASH_NETWORK}': Must be a valid shielded or transparent address.` },

@@ -14,6 +14,7 @@ export async function POST(
 
     const updated = await dbService.rejectRequest({
       id: params.id,
+      userId: user.userId,
       userXUserId: user.xUserId,
       userUsername: user.xUsername,
     });

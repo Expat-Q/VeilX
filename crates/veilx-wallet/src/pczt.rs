@@ -21,7 +21,7 @@ use crate::orchard_builder::{
     ShieldingOrchardBundle, EMPTY_TREE_ANCHOR_HEX,
 };
 use crate::transaction::{
-    p2pkh_script, MAINNET_NU5_BRANCH_ID, TESTNET_IRONWOOD_BRANCH_ID,
+    p2pkh_script, MAINNET_NU7_BRANCH_ID, TESTNET_NU7_BRANCH_ID,
     TX_VERSION_5_HEADER, VERSION_GROUP_ID_V5,
 };
 
@@ -121,8 +121,8 @@ pub fn resolve_consensus_branch_id(network: &str, explicit_branch: Option<u32>) 
         return id;
     }
     match network.to_lowercase().as_str() {
-        "mainnet" => MAINNET_NU5_BRANCH_ID,
-        _ => TESTNET_IRONWOOD_BRANCH_ID,
+        "mainnet" => MAINNET_NU7_BRANCH_ID,
+        _ => TESTNET_NU7_BRANCH_ID,
     }
 }
 
@@ -316,7 +316,7 @@ pub fn prove_shielding_pczt_native(params: &ShieldingPcztParams) -> Result<Prove
         &bundle_commitment,
     )?;
 
-    let is_ironwood = branch_id == TESTNET_IRONWOOD_BRANCH_ID;
+    let is_ironwood = branch_id == TESTNET_NU7_BRANCH_ID;
     let (bundle, _comm) = build_and_prove_shielding_bundle(
         &recip_bytes,
         params.payout_value_zats,

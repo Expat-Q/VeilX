@@ -94,7 +94,7 @@ pub fn build_v5_shielding_transaction(params_val: JsValue) -> Result<JsValue, Js
 
     let branch_id = params
         .consensus_branch_id
-        .unwrap_or(transaction::MAINNET_NU5_BRANCH_ID);
+        .unwrap_or(transaction::MAINNET_NU7_BRANCH_ID);
 
     let signed = transaction::build_v5_shielding_transaction(
         &params.private_key_hex,
@@ -552,13 +552,13 @@ pub fn get_active_branch_ids() -> JsValue {
     struct BranchIds {
         ironwood_testnet: String,
         nu7_testnet: String,
-        nu5_mainnet: String,
+        nu7_mainnet: String,
     }
 
     let ids = BranchIds {
         ironwood_testnet: format!("0x{:08x}", transaction::TESTNET_IRONWOOD_BRANCH_ID),
         nu7_testnet: format!("0x{:08x}", transaction::TESTNET_NU7_BRANCH_ID),
-        nu5_mainnet: format!("0x{:08x}", transaction::MAINNET_NU5_BRANCH_ID),
+        nu7_mainnet: format!("0x{:08x}", transaction::MAINNET_NU7_BRANCH_ID),
     };
 
     serde_wasm_bindgen::to_value(&ids).unwrap_or(JsValue::NULL)

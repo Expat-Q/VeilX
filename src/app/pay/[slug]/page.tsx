@@ -99,9 +99,6 @@ export default function PayLinkInvoicePage() {
     setManualError(null);
 
     try {
-      setSubmittedTxid(clean);
-      setIsSettling(true);
-
       const res = await fetch(`/api/paylinks/${slug}/settle`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -109,12 +106,18 @@ export default function PayLinkInvoicePage() {
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok && data.success && data.paylink) {
+        setSubmittedTxid(clean);
+        setIsSettling(true);
         setPaylink(data.paylink);
-      } else if (!res.ok) {
+      } else {
+        setSubmittedTxid("");
+        setIsSettling(false);
         setManualError(data.error || "Failed to record transaction. Please verify your txid.");
       }
     } catch (e: any) {
       console.warn("Manual settle submit error:", e);
+      setSubmittedTxid("");
+      setIsSettling(false);
       setManualError("Network error. Please try again.");
     } finally {
       setIsSubmittingManual(false);

@@ -204,7 +204,7 @@ fn build_pczt_bundle(params: &CreateEscrowPcztParams) -> Result<orchard::pczt::B
         _ => return Err("Failed to construct Orchard Note".to_string()),
     };
 
-    // 7. Build Ironwood PCZT bundle (NU6.3 canonical pool for cross-address payments)
+    // 7. Build Ironwood PCZT bundle (NU7 canonical pool for cross-address payments)
     let bundle_version = BundleVersion::ironwood_v3();
     let flags = bundle_version.default_flags();
     let mut builder = Builder::new(BundleType::DEFAULT, bundle_version, flags, anchor)
@@ -353,7 +353,7 @@ pub fn server_sign_and_finalize_pczt(
         .into();
 
     let canonical_sighash = compute_canonical_v6_sighash(
-        0x37a5165b,
+        0x77190ad9,
         expiry_height,
         ironwood_comm,
     );
@@ -386,7 +386,7 @@ pub fn server_sign_and_finalize_pczt(
     let mut raw = Vec::new();
     raw.extend_from_slice(&0x80000006u32.to_le_bytes()); // overwintered + v6
     raw.extend_from_slice(&0xd884b698u32.to_le_bytes()); // versionGroupId
-    raw.extend_from_slice(&0x37a5165bu32.to_le_bytes()); // consensus_branch_id (NU6.3)
+    raw.extend_from_slice(&0x77190ad9u32.to_le_bytes()); // consensus_branch_id (NU7)
     raw.extend_from_slice(&0u32.to_le_bytes()); // lockTime
     raw.extend_from_slice(&expiry_height.to_le_bytes());
     raw.push(0x00); // transparent inputs (0)

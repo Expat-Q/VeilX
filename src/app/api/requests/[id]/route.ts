@@ -62,6 +62,16 @@ export async function GET(
           user.xUsername?.toLowerCase() ===
             request.requesterUsernameSnapshot.toLowerCase()));
 
+    const isTarget = Boolean(
+      user &&
+        ((request.targetXUserId &&
+          !request.targetXUserId.startsWith("mock_") &&
+          user.xUserId === request.targetXUserId) ||
+          (request.targetUsernameSnapshot &&
+            user.xUsername?.toLowerCase() ===
+              request.targetUsernameSnapshot.toLowerCase()))
+    );
+
     const activeEscrowDeposit =
       request.escrowDepositAddress ||
       request.shieldedEscrowAddress ||
@@ -87,7 +97,7 @@ export async function GET(
       }
     }
 
-    // Redact private shielded UA for non-owners to prevent PII/financial tracking
+    // Redact private shielded UA for non-owners and escrow deposit address for non-targets
     const safeRequest: any = {
       _id: request._id,
       id: request.id || request._id,
@@ -95,7 +105,6 @@ export async function GET(
       targetUsernameSnapshot: request.targetUsernameSnapshot,
       amountZec: request.amountZec,
       memo: request.memo,
-      escrowDepositAddress: activeEscrowDeposit,
       status: request.status,
       paidTxid: request.paidTxid,
       confirmations,
@@ -104,6 +113,10 @@ export async function GET(
       createdAt: request.createdAt,
       updatedAt: request.updatedAt,
     };
+
+    if (isTarget) {
+      safeRequest.escrowDepositAddress = activeEscrowDeposit;
+    }
 
     if (isOwner) {
       safeRequest.recipientShieldedUa = request.recipientShieldedUa;

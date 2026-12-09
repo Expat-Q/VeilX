@@ -212,8 +212,8 @@ export const dbService = {
     // 4. Update status to FUNDED (if confirmed) or FUNDING_DETECTED (if in mempool)
     try {
       await connectToDatabase();
-      const updated = await Tip.findByIdAndUpdate(
-        tipId,
+      const updated = await Tip.findOneAndUpdate(
+        { _id: tipId, status: { $in: ["CREATED", "FUNDING_DETECTED"] } },
         {
           $set: {
             status: targetStatus,
@@ -398,10 +398,13 @@ export const dbService = {
       }
 
       const claimantHandle = (params.claimantUsername || "").replace("@", "").toLowerCase();
+      const hasNumericRecipientId = typeof tip.recipientXUserId === "string" && /^\d+$/.test(tip.recipientXUserId);
       const isIdMatch = tip.recipientXUserId === claimantXUserId;
-      const isHandleMatch = claimantHandle && (
-        tip.recipientXUserId.toLowerCase() === claimantHandle ||
-        (tip.recipientUsernameSnapshot && tip.recipientUsernameSnapshot.toLowerCase() === claimantHandle)
+      const isHandleMatch = !hasNumericRecipientId && Boolean(
+        claimantHandle && (
+          tip.recipientXUserId.toLowerCase() === claimantHandle ||
+          (tip.recipientUsernameSnapshot && tip.recipientUsernameSnapshot.toLowerCase() === claimantHandle)
+        )
       );
 
       if (!isIdMatch && !isHandleMatch) {
@@ -1942,8 +1945,8 @@ export const dbService = {
    * Rejects/cancels a payment request.
    * Enforces that only the target recipient or requester can cancel the request.
    */
-  async rejectRequest(params: { id: string; userXUserId?: string; userUsername?: string }) {
-    const { id, userXUserId, userUsername } = params;
+  async rejectRequest(params: { id: string; userId?: string; userXUserId?: string; userUsername?: string }) {
+    const { id, userId, userXUserId, userUsername } = params;
     const request = await this.getRequestById(id);
     if (!request) throw new Error("REQUEST_NOT_FOUND");
     if (request.status === "CANCELLED") return request;
@@ -1955,17 +1958,28 @@ export const dbService = {
     const cleanTarget = request.targetUsernameSnapshot?.toLowerCase();
     const cleanRequester = request.requesterUsernameSnapshot?.toLowerCase();
 
+    const isRequesterById = Boolean(
+      userId && request.requesterUserId && userId === request.requesterUserId.toString()
+    );
+    const isTargetById = Boolean(
+      userXUserId &&
+        request.targetXUserId &&
+        !request.targetXUserId.startsWith("mock_") &&
+        userXUserId === request.targetXUserId
+    );
+
     const isAuthorized =
-      (userXUserId && (userXUserId === request.targetXUserId || userXUserId === request.requesterUserId?.toString())) ||
-      (cleanUser && (cleanUser === cleanTarget || cleanUser === cleanRequester));
+      isRequesterById ||
+      isTargetById ||
+      Boolean(cleanUser && (cleanUser === cleanTarget || cleanUser === cleanRequester));
 
     if (!isAuthorized) {
       throw new Error("UNAUTHORIZED: Only the target recipient or requester can reject this payment request.");
     }
 
     const isTarget =
-      (cleanUser && cleanUser === cleanTarget) ||
-      (userXUserId && userXUserId === request.targetXUserId);
+      isTargetById ||
+      Boolean(cleanUser && cleanUser === cleanTarget && !isRequesterById && cleanUser !== cleanRequester);
     const cancelledByRole: "target" | "requester" = isTarget ? "target" : "requester";
     const cancelledByUsername = cleanUser || userUsername || (isTarget ? request.targetUsernameSnapshot : request.requesterUsernameSnapshot);
 
@@ -2093,8 +2107,30 @@ export const dbService = {
       return { success: true, message: "Invoice payout already settled.", forwardTxid: link.forwardTxid, link };
     }
 
-    if (link.status !== "FORWARD_PENDING" && link.status !== "SETTLING") {
-      throw new Error(`CANNOT_RETRY_PAYOUT: Invoice status is '${link.status}' (expected 'FORWARD_PENDING').`);
+    if (!["FORWARD_PENDING", "SETTLING", "PAID"].includes(link.status)) {
+      throw new Error(`CANNOT_RETRY_PAYOUT: Invoice status is '${link.status}' (expected 'FORWARD_PENDING', 'SETTLING', or 'PAID').`);
+    }
+
+    // Acquire atomic forward lock to prevent concurrent double-payouts
+    try {
+      await connectToDatabase();
+      const lockCutoff = new Date(Date.now() - 60 * 1000);
+      const locked = await PaymentLink.findOneAndUpdate(
+        {
+          slug,
+          status: { $in: ["FORWARD_PENDING", "SETTLING", "PAID"] },
+          forwardTxid: { $exists: false },
+          $or: [{ forwardAttemptAt: { $exists: false } }, { forwardAttemptAt: null }, { forwardAttemptAt: { $lt: lockCutoff } }],
+        },
+        { $set: { forwardAttemptAt: new Date() } },
+        { new: true }
+      ).lean();
+      if (!locked) {
+        throw new Error("PAYOUT_IN_PROGRESS: Another forward attempt is already running or completed.");
+      }
+    } catch (lockErr: any) {
+      if (lockErr?.message?.includes("PAYOUT_IN_PROGRESS")) throw lockErr;
+      if (IS_PRODUCTION) throw new Error("Database lock error during PayLink forward.");
     }
 
     // 1. If opid is present, poll it first
@@ -2110,12 +2146,12 @@ export const dbService = {
       }
     }
 
-    // 2. If status is SETTLING, verify that the payer's transaction has at least 1 confirmation
+    // 2. Verify that the payer's transaction has at least 1 confirmation
     const paylinkKey = deriveTipEscrowKeypair(slug, "mainnet");
     const escrowAddr = link.escrowDepositAddress || link.transparentDepositAddress || paylinkKey.address;
 
     let payableAmountZec = link.amountZec;
-    if (link.status === "SETTLING" && link.paidTxid) {
+    if ((link.status === "SETTLING" || link.status === "PAID") && link.paidTxid) {
       const verification = await zallet.verifyPaymentTransaction({
         txid: link.paidTxid,
         expectedAddress: escrowAddr,
@@ -2203,8 +2239,30 @@ export const dbService = {
       return { success: true, message: "Payment request payout already settled.", forwardTxid: request.forwardTxid, request };
     }
 
-    if (request.status !== "FORWARD_PENDING" && request.status !== "SETTLING") {
-      throw new Error(`CANNOT_RETRY_PAYOUT: Request status is '${request.status}' (expected 'FORWARD_PENDING').`);
+    if (!["FORWARD_PENDING", "SETTLING", "FULFILLED"].includes(request.status)) {
+      throw new Error(`CANNOT_RETRY_PAYOUT: Request status is '${request.status}' (expected 'FORWARD_PENDING', 'SETTLING', or 'FULFILLED').`);
+    }
+
+    // Acquire atomic forward lock to prevent concurrent double-payouts
+    try {
+      await connectToDatabase();
+      const lockCutoff = new Date(Date.now() - 60 * 1000);
+      const locked = await PaymentRequest.findOneAndUpdate(
+        {
+          _id: id,
+          status: { $in: ["FORWARD_PENDING", "SETTLING", "FULFILLED"] },
+          forwardTxid: { $exists: false },
+          $or: [{ forwardAttemptAt: { $exists: false } }, { forwardAttemptAt: null }, { forwardAttemptAt: { $lt: lockCutoff } }],
+        },
+        { $set: { forwardAttemptAt: new Date() } },
+        { new: true }
+      ).lean();
+      if (!locked) {
+        throw new Error("PAYOUT_IN_PROGRESS: Another forward attempt is already running or completed.");
+      }
+    } catch (lockErr: any) {
+      if (lockErr?.message?.includes("PAYOUT_IN_PROGRESS")) throw lockErr;
+      if (IS_PRODUCTION) throw new Error("Database lock error during Request forward.");
     }
 
     // 1. If opid is present, poll it first
@@ -2220,12 +2278,12 @@ export const dbService = {
       }
     }
 
-    // 2. If status is SETTLING, verify that the payer's transaction has at least 1 confirmation
+    // 2. Verify that the payer's transaction has at least 1 confirmation
     const reqKey = deriveTipEscrowKeypair(id, "mainnet");
     const escrowAddr = request.escrowDepositAddress || request.transparentDepositAddress || reqKey.address;
 
     let payableAmountZec = request.amountZec;
-    if (request.status === "SETTLING" && request.paidTxid) {
+    if ((request.status === "SETTLING" || request.status === "FULFILLED") && request.paidTxid) {
       const verification = await zallet.verifyPaymentTransaction({
         txid: request.paidTxid,
         expectedAddress: escrowAddr,

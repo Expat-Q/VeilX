@@ -26,7 +26,7 @@ export function Avatar({ src, name, size = "md", className }: AvatarProps) {
   return (
     <div
       className={cn(
-        "relative rounded-full flex items-center justify-center font-bold bg-cream-200 text-espresso-800 border border-cream-300 overflow-hidden select-none shrink-0",
+        "relative rounded-full flex items-center justify-center font-bold bg-butter-200 text-brown-900 border border-butter-300 overflow-hidden select-none shrink-0",
         sizeClasses[size],
         className
       )}

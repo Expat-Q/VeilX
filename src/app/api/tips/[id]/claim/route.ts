@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { dbService } from "@/lib/db-service";
 import { getCurrentUser } from "@/lib/auth";
 import { validateZcashAddress, ZCASH_NETWORK } from "@/lib/zcash";
+import { isZnsNameFormat, resolveUserBoundZnsPayoutAddress } from "@/lib/zns";
 
 export const maxDuration = 60; // 60 seconds for zero-knowledge proof generation and on-chain broadcast
 
@@ -24,18 +25,28 @@ export async function POST(
       );
     }
 
-    // 2. Parse & Validate Payload
+    // 2. Parse & Validate Payload (supports explicit UA or bound Zcash Name)
     const body = await req.json().catch(() => ({}));
-    const { recipientShieldedAddress } = body;
+    let targetAddress = typeof body.recipientShieldedAddress === "string" ? body.recipientShieldedAddress.trim() : "";
 
-    if (!recipientShieldedAddress?.trim()) {
-      return NextResponse.json(
-        { error: "Recipient shielded Zcash address is required." },
-        { status: 400 }
-      );
+    if (!targetAddress || isZnsNameFormat(targetAddress)) {
+      const bound = await resolveUserBoundZnsPayoutAddress(user.xUserId);
+      if (bound && (!targetAddress || bound.znsName.toLowerCase() === targetAddress.toLowerCase())) {
+        targetAddress = bound.address;
+      } else if (!targetAddress) {
+        return NextResponse.json(
+          { error: "Recipient shielded Zcash address or bound Zcash Name is required." },
+          { status: 400 }
+        );
+      } else {
+        return NextResponse.json(
+          { error: `Zcash Name '${targetAddress}' is not bound to your VeilX account. Please bind it first or enter a u1... address.` },
+          { status: 400 }
+        );
+      }
     }
 
-    if (!validateZcashAddress(recipientShieldedAddress.trim(), ZCASH_NETWORK)) {
+    if (!validateZcashAddress(targetAddress, ZCASH_NETWORK)) {
       return NextResponse.json(
         { error: `Invalid Zcash address for network '${ZCASH_NETWORK}': Must be a valid shielded or transparent address.` },
         { status: 400 }
@@ -45,7 +56,7 @@ export async function POST(
     // 3. Process Concurrency-Safe Claim
     const result = await dbService.claimTip({
       tipId: tipId.trim(),
-      recipientShieldedAddress: recipientShieldedAddress.trim(),
+      recipientShieldedAddress: targetAddress,
       claimantXUserId: user.xUserId,
       claimantUsername: user.xUsername,
     });

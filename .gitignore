@@ -108,3 +108,6 @@ tests/test_server_wire.ts
 *.zip
 *.tar.gz
 
+
+# Internal research notes
+docs/research/
