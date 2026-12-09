@@ -4,9 +4,9 @@ import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ArrowLeft, Loader2, ShieldCheck, LogIn, Sparkles } from "lucide-react";
-import { AppNavbar } from "@/components/layout/AppNavbar";
 import { MobileNav } from "@/components/layout/MobileNav";
 import { DashboardOverview } from "@/components/dashboard/DashboardOverview";
+import { DashboardSidebar, DashboardHub } from "@/components/dashboard/DashboardSidebar";
 import { TipModal } from "@/components/modals/TipModal";
 import { RequestModal } from "@/components/modals/RequestModal";
 import { PayLinkModal } from "@/components/modals/PayLinkModal";
@@ -25,12 +25,14 @@ export default function DashboardPage() {
     name: string;
     username: string;
     profileImageUrl?: string;
+    znsName?: string | null;
     referralCount?: number;
     referralRewardsZec?: number;
     referralPoints?: number;
   } | null>(null);
 
   const [isLoadingSession, setIsLoadingSession] = useState(true);
+  const [activeHub, setActiveHub] = useState<DashboardHub>("home");
 
   // Modals
   const [isLoginOpen, setIsLoginOpen] = useState(false);
@@ -40,8 +42,6 @@ export default function DashboardPage() {
   const [selectedClaimTip, setSelectedClaimTip] = useState<any | null>(null);
   const [isConnectedSuccessOpen, setIsConnectedSuccessOpen] = useState(false);
 
-  // Mobile navigation tab
-  const [mobileTab, setMobileTab] = useState<"home" | "tips" | "requests" | "links" | "profile">("home");
   const [refreshKey, setRefreshKey] = useState(0);
 
   // Check current session
@@ -70,6 +70,7 @@ export default function DashboardPage() {
             name: safeName,
             username: safeUsername,
             profileImageUrl: raw.profileImageUrl,
+            znsName: raw.znsName || null,
             referralCount: typeof raw.referralCount === "number" ? raw.referralCount : 0,
             referralRewardsZec: typeof raw.referralRewardsZec === "number" ? raw.referralRewardsZec : 0,
             referralPoints: typeof raw.referralPoints === "number" ? raw.referralPoints : 0,
@@ -157,19 +158,44 @@ export default function DashboardPage() {
 
   // AUTHENTICATED DASHBOARD VIEW
   return (
-    <div className="min-h-screen flex flex-col justify-between bg-butter-100 text-brown-900">
-      <ErrorBoundary fallbackTitle="Navbar Error">
-        <AppNavbar user={user} onLogout={handleLogout} />
+    <div className="min-h-screen flex flex-col bg-butter-100 text-brown-900">
+      <ErrorBoundary fallbackTitle="Sidebar Error">
+        <DashboardSidebar
+          activeHub={activeHub}
+          onSelectHub={setActiveHub}
+          user={user}
+          onLogout={handleLogout}
+        />
       </ErrorBoundary>
 
-      <main className="flex-1 py-4 pb-20 md:pb-6">
+      <main className="flex-1 lg:pl-56 py-4 sm:py-6 pb-24 lg:pb-10">
         <ErrorBoundary fallbackTitle="Dashboard Rendering Error">
           <DashboardOverview
             key={refreshKey}
             user={user}
-            onOpenTip={() => setIsTipOpen(true)}
-            onOpenRequest={() => setIsRequestOpen(true)}
-            onOpenPayLink={() => setIsPayLinkOpen(true)}
+            activeHub={activeHub}
+            onSelectHub={setActiveHub}
+            onOpenTip={() => {
+              if (typeof window !== "undefined" && window.innerWidth >= 1024) {
+                setActiveHub("send");
+              } else {
+                setIsTipOpen(true);
+              }
+            }}
+            onOpenRequest={() => {
+              if (typeof window !== "undefined" && window.innerWidth >= 1024) {
+                setActiveHub("receive");
+              } else {
+                setIsRequestOpen(true);
+              }
+            }}
+            onOpenPayLink={() => {
+              if (typeof window !== "undefined" && window.innerWidth >= 1024) {
+                setActiveHub("receive");
+              } else {
+                setIsPayLinkOpen(true);
+              }
+            }}
             onOpenClaim={(tip) => setSelectedClaimTip(tip)}
             onLogout={handleLogout}
           />
@@ -178,14 +204,8 @@ export default function DashboardPage() {
 
       {/* Mobile Navigation */}
       <MobileNav
-        activeTab={mobileTab}
-        onSelectTab={(tab) => {
-          setMobileTab(tab);
-          if (tab === "tips") setIsTipOpen(true);
-          if (tab === "requests") setIsRequestOpen(true);
-          if (tab === "links") setIsPayLinkOpen(true);
-        }}
-        onOpenTip={() => setIsTipOpen(true)}
+        activeHub={activeHub}
+        onSelectHub={setActiveHub}
       />
 
       {/* Payment Modals */}

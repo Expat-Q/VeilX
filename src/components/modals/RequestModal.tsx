@@ -40,6 +40,7 @@ import {
 export interface RequestModalProps {
   isOpen: boolean;
   onClose: () => void;
+  inline?: boolean;
   initialUser?: {
     name: string;
     username: string;
@@ -47,7 +48,7 @@ export interface RequestModalProps {
   } | null;
 }
 
-export function RequestModal({ isOpen, onClose, initialUser }: RequestModalProps) {
+export function RequestModal({ isOpen, onClose, inline = false, initialUser }: RequestModalProps) {
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [usernameSearch, setUsernameSearch] = useState("");
   const [isSearching, setIsSearching] = useState(false);
@@ -58,6 +59,15 @@ export function RequestModal({ isOpen, onClose, initialUser }: RequestModalProps
   useEffect(() => {
     if (isOpen) {
       setRecentAccounts(getRecentAccounts());
+      fetch("/api/auth/me")
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {
+          const boundAddr = d?.user?.znsBoundAddress || d?.user?.defaultShieldedAddress;
+          if (boundAddr) {
+            setShieldedUa((prev) => prev || boundAddr);
+          }
+        })
+        .catch(() => {});
     }
   }, [isOpen]);
 
@@ -312,6 +322,7 @@ export function RequestModal({ isOpen, onClose, initialUser }: RequestModalProps
     <Modal
       isOpen={isOpen}
       onClose={handleReset}
+      inline={inline}
       title={
         step === 1
           ? "Request Zcash Payment"

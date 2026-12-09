@@ -1313,52 +1313,9 @@ export class ZalletClient {
             }
           }
         }
-
-        // Strategy C: Shielded Zcash On-Chain Verification
-        // Public nodes (GetBlock/NowNodes/Zebra) do not decrypt shielded notes into JSON RPC responses.
-        // If the transaction has an on-chain shielded bundle (Orchard / Sapling) and no conflicting transparent outputs:
-        const isShieldedTx = Boolean(
-          (rawTx.orchard && (!Array.isArray(rawTx.orchard.actions) || rawTx.orchard.actions.length > 0)) ||
-          (rawTx.ironwood && (!Array.isArray(rawTx.ironwood.actions) || rawTx.ironwood.actions.length > 0)) ||
-          (Array.isArray(rawTx.vShieldedOutput) && rawTx.vShieldedOutput.length > 0) ||
-          (Array.isArray(rawTx.vShieldedSpend) && rawTx.vShieldedSpend.length > 0) ||
-          (rawTx.hex && rawTx.hex.length > 1000)
-        );
-
-        // A shielded tx may have transparent change outputs (vout) that don't go to the escrow address.
-        // This is not "conflicting" — it just means the shielded portion holds the actual payment.
-        // Only block if transparent outputs went to a completely different non-escrow destination with value.
-        const hasConflictingTransparentOuts =
-          Array.isArray(rawTx.vout) &&
-          rawTx.vout.length > 0 &&
-          totalPaidToTarget === 0 &&
-          rawTx.vout.some((out: any) => {
-            const outAddrs: string[] = [];
-            if (Array.isArray(out.scriptPubKey?.addresses)) outAddrs.push(...out.scriptPubKey.addresses);
-            if (typeof out.scriptPubKey?.address === "string") outAddrs.push(out.scriptPubKey.address);
-            // Transparent outputs with no recognizable address (e.g. OP_RETURN, change) are not conflicting
-            return outAddrs.length > 0 && (out.value || 0) >= expectedAmountZec * 0.999;
-          });
-
-        if (isShieldedTx && !hasConflictingTransparentOuts) {
-          if (confirmations < minConfirmations) {
-            return {
-              verified: false,
-              detectedInMempool: true,
-              actualAmountZec: expectedAmountZec,
-              confirmations,
-              blockHeight: rawTx.height,
-              reason: `INSUFFICIENT_CONFIRMATIONS: Transaction has ${confirmations} confirmations (requires at least ${minConfirmations}).`,
-            };
-          }
-          return {
-            verified: true,
-            detectedInMempool: confirmations === 0,
-            actualAmountZec: expectedAmountZec,
-            confirmations,
-            blockHeight: rawTx.height,
-          };
-        }
+        // Strategy C (blind shielded bundle acceptance) removed:
+        // Only Strategy A (exact transparent vout to expectedAddress) or Strategy B (UFVK note decryption)
+        // may verify a payment.
       }
     } catch (rpcError: any) {
       // Fall through to error diagnostics

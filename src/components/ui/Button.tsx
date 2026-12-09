@@ -14,13 +14,13 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
 
     const variantStyles = {
       primary:
-        "bg-brown-900 text-white hover:bg-brown-950 shadow-sm hover:shadow-subtle font-semibold",
+        "veilx-btn-primary bg-brown-900 text-white hover:bg-brown-950 shadow-sm hover:shadow-subtle font-semibold",
       secondary:
-        "bg-brown-800 text-white hover:bg-brown-900 shadow-sm",
+        "veilx-btn-secondary bg-brown-800 text-white hover:bg-brown-900 shadow-sm",
       outline:
-        "border border-butter-300 bg-white text-brown-900 hover:bg-butter-50 hover:border-butter-400 shadow-subtle",
+        "veilx-btn-outline border border-butter-300 bg-white text-brown-900 hover:bg-butter-50 hover:border-butter-400 shadow-subtle",
       white:
-        "bg-white text-brown-900 hover:bg-butter-50 border border-butter-300 shadow-subtle font-semibold",
+        "veilx-btn-outline bg-white text-brown-900 hover:bg-butter-50 border border-butter-300 shadow-subtle font-semibold",
       ghost:
         "bg-transparent text-brown-900 hover:bg-butter-200/60",
     };

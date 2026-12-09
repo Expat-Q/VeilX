@@ -123,9 +123,6 @@ export default function RequestDetailsPage() {
     setManualError(null);
 
     try {
-      setSubmittedTxid(clean);
-      setIsSettling(true);
-
       const res = await fetch(`/api/requests/${requestId}/settle`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -133,12 +130,18 @@ export default function RequestDetailsPage() {
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok && data.success && data.request) {
+        setSubmittedTxid(clean);
+        setIsSettling(true);
         setRequestData(data.request);
-      } else if (!res.ok) {
+      } else {
+        setSubmittedTxid("");
+        setIsSettling(false);
         setManualError(data.error || "Failed to record transaction. Please verify your txid.");
       }
     } catch (e: any) {
       console.warn("Manual settle submit error:", e);
+      setSubmittedTxid("");
+      setIsSettling(false);
       setManualError("Network error. Please try again.");
     } finally {
       setIsSubmittingManual(false);

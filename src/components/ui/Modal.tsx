@@ -12,6 +12,7 @@ export interface ModalProps {
   children: React.ReactNode;
   className?: string;
   maxWidth?: "sm" | "md" | "lg" | "xl";
+  inline?: boolean;
 }
 
 export function Modal({
@@ -22,8 +23,10 @@ export function Modal({
   children,
   className,
   maxWidth = "md",
+  inline = false,
 }: ModalProps) {
   useEffect(() => {
+    if (inline) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
     };
@@ -35,7 +38,7 @@ export function Modal({
       document.body.style.overflow = "unset";
       window.removeEventListener("keydown", handleKeyDown);
     };
-  }, [isOpen, onClose]);
+  }, [isOpen, onClose, inline]);
 
   if (!isOpen) return null;
 
@@ -46,39 +49,59 @@ export function Modal({
     xl: "max-w-xl",
   };
 
+  if (inline) {
+    return (
+      <div
+        className={cn(
+          "w-full bg-white border border-butter-300 rounded-2xl shadow-subtle p-6 sm:p-7 text-left",
+          className
+        )}
+      >
+        {(title || subtitle) && (
+          <div className="mb-5">
+            {title && <h3 className="text-lg font-bold text-brown-950">{title}</h3>}
+            {subtitle && <p className="text-xs font-medium text-brown-500 mt-0.5">{subtitle}</p>}
+          </div>
+        )}
+        <div>{children}</div>
+      </div>
+    );
+  }
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 overflow-y-auto">
+    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-6">
       {/* Backdrop */}
       <div
         className="fixed inset-0 bg-brown-950/60 backdrop-blur-sm transition-opacity duration-200"
         onClick={onClose}
       />
 
-      {/* Modal Card */}
+      {/* Modal Card (Bottom sheet on mobile, centered card on sm+) */}
       <div
         className={cn(
-          "relative w-full bg-white border border-butter-300 rounded-[28px] sm:rounded-[32px] shadow-modal p-5 sm:p-7 z-10 text-left transform transition-all duration-300 animate-in zoom-in-95 max-h-[90vh] overflow-y-auto my-auto",
+          "relative w-full bg-white border border-butter-300 rounded-t-3xl rounded-b-none sm:rounded-[32px] shadow-modal z-10 text-left flex flex-col max-h-[92dvh] sm:max-h-[88vh] overflow-hidden",
           maxWidthClasses[maxWidth],
           className
         )}
       >
-
-        {/* Header */}
-        <div className="flex items-start justify-between gap-4 mb-5">
-          <div>
-            {title && <h3 className="text-lg font-bold text-brown-950">{title}</h3>}
-            {subtitle && <p className="text-xs font-medium text-brown-500 mt-0.5">{subtitle}</p>}
+        {/* Sticky Header */}
+        <div className="shrink-0 flex items-start justify-between gap-4 px-5 pt-5 pb-3 sm:px-7 sm:pt-7 sm:pb-4 border-b border-butter-200/70 sm:border-b-0">
+          <div className="min-w-0">
+            {title && <h3 className="text-lg font-bold text-brown-950 leading-snug">{title}</h3>}
+            {subtitle && <p className="text-xs font-medium text-brown-500 mt-0.5 leading-snug">{subtitle}</p>}
           </div>
           <button
             onClick={onClose}
-            className="p-1.5 rounded-full text-brown-400 hover:text-brown-800 hover:bg-butter-100 transition-all focus:outline-none"
+            className="p-1.5 rounded-full text-brown-400 hover:text-brown-800 hover:bg-butter-100 transition-all focus:outline-none shrink-0"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        {/* Content */}
-        <div>{children}</div>
+        {/* Scrollable Content */}
+        <div className="flex-1 overflow-y-auto px-5 pt-3 pb-7 sm:px-7 sm:pt-0 sm:pb-7">
+          {children}
+        </div>
       </div>
     </div>
   );

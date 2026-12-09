@@ -59,9 +59,10 @@ export interface TipModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSuccess?: (tipData: any) => void;
+  inline?: boolean;
 }
 
-export function TipModal({ isOpen, onClose, onSuccess }: TipModalProps) {
+export function TipModal({ isOpen, onClose, onSuccess, inline = false }: TipModalProps) {
   // Steps: 1. Recipient -> 2. Amount & Currency -> 3. Privacy & Confirm -> 4. Pay/QR -> 5. Done
   const [step, setStep] = useState<1 | 2 | 3 | 4 | 5>(1);
   const [usernameSearch, setUsernameSearch] = useState("");
@@ -643,6 +644,7 @@ export function TipModal({ isOpen, onClose, onSuccess }: TipModalProps) {
     <Modal
       isOpen={isOpen}
       onClose={handleReset}
+      inline={inline}
       title={
         step === 1
           ? "Who do you want to tip?"
@@ -894,11 +896,11 @@ export function TipModal({ isOpen, onClose, onSuccess }: TipModalProps) {
             <label className="text-xs font-semibold text-brown-900 block">
               Payment Currency
             </label>
-            <div className="grid grid-cols-2 gap-2 p-1 bg-butter-50 border border-butter-200 rounded-2xl">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 p-1 bg-butter-50 border border-butter-200 rounded-2xl">
               <button
                 type="button"
                 onClick={() => setPayMethod("zec")}
-                className={`py-2 px-3 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 ${
+                className={`py-2.5 px-3 rounded-xl text-xs font-semibold transition-all flex items-center justify-center gap-1.5 whitespace-nowrap ${
                   payMethod === "zec"
                     ? "bg-brown-900 text-white shadow-subtle"
                     : "text-brown-700 hover:bg-butter-100"
@@ -906,7 +908,7 @@ export function TipModal({ isOpen, onClose, onSuccess }: TipModalProps) {
               >
                 <ZcashLogo className="w-4 h-4 shrink-0" />
                 <span>Shielded ZEC</span>
-                <span className="text-[10px] bg-white/20 px-1.5 py-0.2 rounded-full font-mono">
+                <span className="text-[10px] bg-white/20 px-1.5 py-0.5 rounded-full font-mono shrink-0">
                   Native
                 </span>
               </button>
@@ -914,16 +916,18 @@ export function TipModal({ isOpen, onClose, onSuccess }: TipModalProps) {
               <button
                 type="button"
                 disabled
-                className="py-2 px-3 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 opacity-60 cursor-not-allowed text-brown-400 bg-butter-50 border border-dashed border-butter-300"
-                title="Cross-chain swap solver is currently undergoing upgrade"
+                className="py-2.5 px-3 rounded-xl text-xs font-semibold transition-all flex items-center justify-center gap-1.5 whitespace-nowrap opacity-65 cursor-not-allowed text-brown-500 bg-butter-50 border border-dashed border-butter-300"
               >
-                <ArrowRightLeft className="w-3.5 h-3.5" />
+                <ArrowRightLeft className="w-3.5 h-3.5 shrink-0" />
                 <span>Cross-Chain</span>
-                <span className="text-[9px] bg-amber-100 text-amber-800 font-bold px-1.5 py-0.5 rounded-full border border-amber-300">
+                <span className="text-[10px] bg-amber-100 text-amber-800 font-semibold px-2 py-0.5 rounded-full border border-amber-300 shrink-0">
                   Coming Soon
                 </span>
               </button>
             </div>
+            <p className="text-[11px] text-brown-500">
+              Cross-chain tipping via NEAR Confidential Intents is coming soon.
+            </p>
           </div>
 
           {/* If Multi-Currency is selected: EVM Wallet & Standard Dropdown */}

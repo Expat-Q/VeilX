@@ -6,15 +6,31 @@ const RENDER_DEFAULT_CALLBACK_URL = "https://veilxapp.onrender.com/api/auth/call
 const RENDER_DEFAULT_APP_URL = "https://veilxapp.onrender.com";
 
 export function getBaseAppUrl(req?: { headers: { get: (name: string) => string | null } }): string {
-  if (req) {
-    const forwardedHost = req.headers.get("x-forwarded-host");
-    const forwardedProto = req.headers.get("x-forwarded-proto") || "https";
-    if (forwardedHost && !forwardedHost.includes("localhost") && !forwardedHost.includes("127.0.0.1")) {
-      return `${forwardedProto}://${forwardedHost}`;
+  const allowedHosts = new Set<string>();
+  for (const envUrl of [
+    process.env.NEXT_PUBLIC_APP_URL,
+    process.env.RENDER_EXTERNAL_URL,
+    process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : undefined,
+  ]) {
+    if (!envUrl) continue;
+    try {
+      allowedHosts.add(new URL(envUrl).host.toLowerCase());
+    } catch {
+      // ignore malformed env URL
     }
   }
 
-  if (process.env.NEXT_PUBLIC_APP_URL && !process.env.NEXT_PUBLIC_APP_URL.includes("localhost")) {
+  if (req) {
+    const rawHost = (req.headers.get("host") || "").trim().toLowerCase();
+    if (/^(localhost|127\.0\.0\.1)(:\d+)?$/.test(rawHost)) {
+      return `http://${rawHost}`;
+    }
+    if (rawHost && allowedHosts.has(rawHost)) {
+      return `https://${rawHost}`;
+    }
+  }
+
+  if (process.env.NEXT_PUBLIC_APP_URL) {
     return process.env.NEXT_PUBLIC_APP_URL.replace(/\/$/, "");
   }
 
@@ -106,11 +122,15 @@ export async function getTwitterMe(accessToken: string) {
 }
 
 export async function lookupTwitterUser(username: string) {
-  const cleanHandle = username.replace("@", "").trim();
+  const cleanHandle = (username || "").replace(/^@+/, "").trim();
+  if (!/^[a-zA-Z0-9_]{1,15}$/.test(cleanHandle)) {
+    return null;
+  }
+  const encodedHandle = encodeURIComponent(cleanHandle);
 
   // 1. Primary: Query FixTweet public profile resolver
   try {
-    const fxRes = await fetch(`https://api.fxtwitter.com/${cleanHandle}`, {
+    const fxRes = await fetch(`https://api.fxtwitter.com/${encodedHandle}`, {
       headers: {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
         Accept: "application/json",
@@ -145,7 +165,7 @@ export async function lookupTwitterUser(username: string) {
     try {
       const cleanToken = decodeURIComponent(bearerToken.trim());
       const res = await fetch(
-        `https://api.twitter.com/2/users/by/username/${cleanHandle}?user.fields=profile_image_url,description,name,verified,public_metrics`,
+        `https://api.twitter.com/2/users/by/username/${encodedHandle}?user.fields=profile_image_url,description,name,verified,public_metrics`,
         {
           headers: {
             Authorization: `Bearer ${cleanToken}`,

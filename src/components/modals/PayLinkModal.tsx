@@ -26,9 +26,10 @@ import { formatZecValue } from "@/lib/utils";
 export interface PayLinkModalProps {
   isOpen: boolean;
   onClose: () => void;
+  inline?: boolean;
 }
 
-export function PayLinkModal({ isOpen, onClose }: PayLinkModalProps) {
+export function PayLinkModal({ isOpen, onClose, inline = false }: PayLinkModalProps) {
   const [title, setTitle] = useState("");
   const [amountZec, setAmountZec] = useState("1.0");
   const [shieldedUa, setShieldedUa] = useState("");
@@ -45,6 +46,20 @@ export function PayLinkModal({ isOpen, onClose }: PayLinkModalProps) {
 
   const { formatZecToUsd } = useZecPrice();
   const addressValidation = shieldedUa.trim() ? validateZcashAddressFull(shieldedUa.trim(), "mainnet") : null;
+
+  useEffect(() => {
+    if (isOpen) {
+      fetch("/api/auth/me")
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {
+          const boundAddr = d?.user?.znsBoundAddress || d?.user?.defaultShieldedAddress;
+          if (boundAddr) {
+            setShieldedUa((prev) => prev || boundAddr);
+          }
+        })
+        .catch(() => {});
+    }
+  }, [isOpen]);
 
   const handleAutoFillWallet = async () => {
     setErrorNotice(null);
@@ -132,6 +147,7 @@ export function PayLinkModal({ isOpen, onClose }: PayLinkModalProps) {
     <Modal
       isOpen={isOpen}
       onClose={handleReset}
+      inline={inline}
       title={createdPayLink ? "PayLink Ready!" : "Create PayLink Invoice"}
       subtitle={
         createdPayLink
@@ -178,7 +194,7 @@ export function PayLinkModal({ isOpen, onClose }: PayLinkModalProps) {
           )}
 
           <div className="space-y-1.5">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
               <label className="text-xs font-semibold text-brown-900">
                 Your Payout Address (u1...)
               </label>
@@ -186,12 +202,12 @@ export function PayLinkModal({ isOpen, onClose }: PayLinkModalProps) {
                 type="button"
                 onClick={handleAutoFillWallet}
                 disabled={isAutoFilling}
-                className="text-xs font-bold text-brown-800 hover:text-brown-950 flex items-center gap-1.5 transition-colors"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-butter-200/70 hover:bg-butter-200 text-xs font-semibold text-brown-900 transition-colors cursor-pointer shrink-0"
               >
                 {isMobile ? (
                   <>
                     <Clipboard className="w-3.5 h-3.5" />
-                    <span>Paste from Clipboard</span>
+                    <span>Paste</span>
                   </>
                 ) : (
                   <>

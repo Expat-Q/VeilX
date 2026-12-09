@@ -18,11 +18,8 @@ function safeCompare(a: string, b: string): boolean {
 function isAuthorizedCronRequest(req: NextRequest): boolean {
   const secret = process.env.CRON_SECRET;
   if (!secret) {
-    // If no CRON_SECRET is explicitly configured, permit Vercel's internal cron invocations or non-production
-    const isVercelCron =
-      req.headers.get("x-vercel-cron") === "1" ||
-      (req.headers.get("user-agent") || "").toLowerCase().includes("vercel-cron");
-    return isVercelCron || process.env.NODE_ENV !== "production";
+    // Fail closed in production; only allow unauthenticated local testing in non-production
+    return process.env.NODE_ENV !== "production";
   }
 
   const authHeader = req.headers.get("authorization");

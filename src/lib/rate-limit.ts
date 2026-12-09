@@ -39,6 +39,10 @@ export function rateLimit(key: string, options: RateLimitOptions = {}): RateLimi
 
   let record = rateLimitStore.get(key);
   if (!record) {
+    if (rateLimitStore.size >= 10000) {
+      const oldestKey = rateLimitStore.keys().next().value;
+      if (oldestKey) rateLimitStore.delete(oldestKey);
+    }
     record = { timestamps: [] };
     rateLimitStore.set(key, record);
   }
@@ -67,13 +71,21 @@ export function rateLimit(key: string, options: RateLimitOptions = {}): RateLimi
 }
 
 export function getClientIp(req: NextRequest): string {
-  const forwarded = req.headers.get("x-forwarded-for");
-  if (forwarded) {
-    return forwarded.split(",")[0].trim();
+  const vercelIp = req.headers.get("x-vercel-forwarded-for");
+  if (vercelIp) {
+    return vercelIp.split(",")[0].trim();
+  }
+  const cfIp = req.headers.get("cf-connecting-ip");
+  if (cfIp) {
+    return cfIp.trim();
   }
   const realIp = req.headers.get("x-real-ip");
   if (realIp) {
     return realIp.trim();
+  }
+  const forwarded = req.headers.get("x-forwarded-for");
+  if (forwarded) {
+    return forwarded.split(",")[0].trim();
   }
   return "127.0.0.1";
 }

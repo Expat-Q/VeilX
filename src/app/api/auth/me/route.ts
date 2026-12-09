@@ -17,6 +17,10 @@ export async function GET() {
         authenticated: true,
         user: {
           ...sessionUser,
+          defaultShieldedAddress: dbUser.defaultShieldedAddress || null,
+          znsName: dbUser.znsName || null,
+          znsBoundAddress: dbUser.znsBoundAddress || null,
+          znsVerifiedAt: dbUser.znsVerifiedAt || null,
           referralCount: dbUser.referralCount || 0,
           referralRewardsZec: dbUser.referralRewardsZec || 0,
           referralPoints: dbUser.referralPoints || 0,

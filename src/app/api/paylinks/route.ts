@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { dbService } from "@/lib/db-service";
 import { getCurrentUser } from "@/lib/auth";
 import { zallet } from "@/lib/zcash";
+import { isZnsNameFormat, resolveUserBoundZnsPayoutAddress } from "@/lib/zns";
 
 export async function GET(req: NextRequest) {
   try {
@@ -54,11 +55,22 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    if (typeof recipientShieldedUa !== "string" || !recipientShieldedUa.trim()) {
-      return NextResponse.json(
-        { error: "Recipient shielded Zcash address is required." },
-        { status: 400 }
-      );
+    let resolvedUa = typeof recipientShieldedUa === "string" ? recipientShieldedUa.trim() : "";
+    if (!resolvedUa || isZnsNameFormat(resolvedUa)) {
+      const bound = await resolveUserBoundZnsPayoutAddress(user.xUserId);
+      if (bound && (!resolvedUa || bound.znsName.toLowerCase() === resolvedUa.toLowerCase())) {
+        resolvedUa = bound.address;
+      } else if (!resolvedUa) {
+        return NextResponse.json(
+          { error: "Recipient shielded Zcash address or bound Zcash Name is required." },
+          { status: 400 }
+        );
+      } else {
+        return NextResponse.json(
+          { error: `Zcash Name '${resolvedUa}' is not bound to your VeilX account.` },
+          { status: 400 }
+        );
+      }
     }
 
     const parsedAmount = typeof amountZec === "number" ? amountZec : parseFloat(amountZec);
@@ -74,7 +86,7 @@ export async function POST(req: NextRequest) {
       creatorUsername: user.xUsername,
       title: title.trim(),
       amountZec: parsedAmount,
-      recipientShieldedUa: recipientShieldedUa.trim(),
+      recipientShieldedUa: resolvedUa,
     });
 
     return NextResponse.json({ success: true, paylink });

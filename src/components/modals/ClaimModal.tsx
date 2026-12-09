@@ -179,8 +179,19 @@ export function ClaimModal({
     if (isOpen) {
       prewarmProverInBackground();
       fetch("/api/health").catch(() => {});
+      if (!tip?.recipientShieldedUa) {
+        fetch("/api/auth/me")
+          .then((r) => (r.ok ? r.json() : null))
+          .then((d) => {
+            const boundAddr = d?.user?.znsBoundAddress || d?.user?.defaultShieldedAddress;
+            if (boundAddr) {
+              setRecipientAddress((prev) => prev || boundAddr);
+            }
+          })
+          .catch(() => {});
+      }
     }
-  }, [isOpen]);
+  }, [isOpen, tip?.recipientShieldedUa]);
 
   const { formatZecToUsd } = useZecPrice();
 

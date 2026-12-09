@@ -40,12 +40,12 @@ export function AmountInput({
 
   return (
     <div className="w-full space-y-3 text-left">
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between gap-2 flex-wrap">
         <label className="block text-xs font-semibold text-brown-900 tracking-wide">
           {label}
         </label>
         {subtext && (
-          <span className="text-xs font-semibold text-emerald-800 font-mono">
+          <span className="text-xs font-semibold text-emerald-700 font-mono whitespace-nowrap">
             {subtext}
           </span>
         )}
@@ -71,14 +71,14 @@ export function AmountInput({
       {error && <p className="text-xs text-red-600 font-medium">{error}</p>}
 
       {/* Preset Buttons */}
-      <div className="grid grid-cols-4 gap-2">
+      <div className="grid grid-cols-4 gap-1.5 sm:gap-2">
         {presets.map((preset) => (
           <button
             key={preset}
             type="button"
             onClick={() => onChange(preset.toString())}
             className={cn(
-              "h-9 rounded-xl border text-xs font-semibold font-mono transition-all duration-150",
+              "h-9 px-1.5 rounded-xl border text-[11px] sm:text-xs font-semibold font-mono whitespace-nowrap transition-all duration-150 cursor-pointer",
               parseFloat(value) === preset
                 ? "bg-brown-900 text-white border-brown-900 shadow-sm"
                 : "bg-white text-brown-800 border-butter-300 hover:border-brown-400 hover:bg-butter-50 shadow-subtle"

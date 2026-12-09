@@ -63,8 +63,34 @@ export async function POST(req: NextRequest) {
     let entityId = "";
 
     if (tipId) {
+      if (!ObjectId.isValid(tipId)) {
+        return NextResponse.json<PcztFinalizeResponse>(
+          { success: false, error: "Invalid tipId format." },
+          { status: 400 }
+        );
+      }
       itemType = "tip";
       entityId = tipId;
+      const existingTip = await db.collection("tips").findOne({ _id: new ObjectId(tipId) });
+      if (!existingTip) {
+        return NextResponse.json<PcztFinalizeResponse>(
+          { success: false, error: "Tip not found." },
+          { status: 404 }
+        );
+      }
+      const hasNumericRecipientId = typeof existingTip.recipientXUserId === "string" && /^\d+$/.test(existingTip.recipientXUserId);
+      const isRecipient = hasNumericRecipientId
+        ? existingTip.recipientXUserId === user!.xUserId
+        : (existingTip.recipientXUserId && existingTip.recipientXUserId === user!.xUserId) ||
+          (existingTip.recipientUsernameSnapshot &&
+            existingTip.recipientUsernameSnapshot.toLowerCase() === user!.xUsername?.toLowerCase());
+      if (!isRecipient) {
+        return NextResponse.json<PcztFinalizeResponse>(
+          { success: false, error: "Unauthorized: You do not own this tip." },
+          { status: 403 }
+        );
+      }
+
       itemDoc = await db.collection("tips").findOneAndUpdate(
         {
           _id: new ObjectId(tipId),
@@ -107,7 +133,7 @@ export async function POST(req: NextRequest) {
           { status: 400 }
         );
       }
-      if (!["SETTLING", "PAID", "FORWARD_PENDING"].includes(existing.status)) {
+      if (!["SETTLING", "PAID"].includes(existing.status)) {
         return NextResponse.json<PcztFinalizeResponse>(
           { success: false, error: `PayLink is in status '${existing.status}' and cannot be settled.` },
           { status: 400 }
@@ -136,6 +162,12 @@ export async function POST(req: NextRequest) {
         );
       }
     } else if (requestId) {
+      if (!ObjectId.isValid(requestId)) {
+        return NextResponse.json<PcztFinalizeResponse>(
+          { success: false, error: "Invalid requestId format." },
+          { status: 400 }
+        );
+      }
       itemType = "request";
       entityId = requestId;
       const existing = await db.collection("paymentrequests").findOne({ _id: new ObjectId(requestId) });
@@ -157,7 +189,7 @@ export async function POST(req: NextRequest) {
           { status: 400 }
         );
       }
-      if (!["SETTLING", "FULFILLED", "PAID", "FORWARD_PENDING"].includes(existing.status)) {
+      if (!["SETTLING", "FULFILLED", "PAID"].includes(existing.status)) {
         return NextResponse.json<PcztFinalizeResponse>(
           { success: false, error: `Payment request is in status '${existing.status}' and cannot be settled.` },
           { status: 400 }
@@ -192,8 +224,6 @@ export async function POST(req: NextRequest) {
     if (!destAddress) {
       if (itemType === "tip") {
         destAddress = itemDoc.recipientShieldedAddress;
-      } else if (itemType === "paylink") {
-        destAddress = itemDoc.recipientShieldedUa;
       } else {
         destAddress = itemDoc.recipientShieldedUa;
       }
@@ -212,6 +242,14 @@ export async function POST(req: NextRequest) {
       return NextResponse.json<PcztFinalizeResponse>(
         { success: false, error: `Invalid destination Zcash address for network '${ZCASH_NETWORK}'` },
         { status: 400 }
+      );
+    }
+
+    if ((itemType === "paylink" || itemType === "request") && destAddress !== itemDoc.recipientShieldedUa) {
+      await rollbackItemState(db, itemType, entityId);
+      return NextResponse.json<PcztFinalizeResponse>(
+        { success: false, error: "Destination address must match the stored payout address." },
+        { status: 403 }
       );
     }
 
@@ -258,9 +296,9 @@ export async function POST(req: NextRequest) {
     const escrowAddress = itemDoc.transparentDepositAddress || itemDoc.escrowDepositAddress || escrowKey.address;
     const escrowPrivateKey = escrowKey.privateKeyHex;
 
-    // 5. Locate / Validate Transparent Escrow UTXO
-    let utxo = body.transparentUtxo;
-    if (!utxo) {
+    // 5. Locate Transparent Escrow UTXO strictly from server-side verified fundingTxid/paidTxid
+    let utxo: any = null;
+    {
       const fundingTxid = itemDoc.fundingTxid || itemDoc.paidTxid;
       if (fundingTxid) {
         try {
@@ -282,7 +320,7 @@ export async function POST(req: NextRequest) {
             }
           }
         } catch {
-          // fallback below
+          // handled below
         }
       }
 
@@ -355,12 +393,7 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // Method B: Client-provided complete signed transaction
-    if (!rawTxHex && body.pcztSignedHex) {
-      rawTxHex = body.pcztSignedHex;
-    }
-
-    // Method C's pseudo-sighash is removed. Enforce valid transaction assembly:
+    // Method B (arbitrary body.pcztSignedHex fallback) removed: always require WASM assembly.
     if (!rawTxHex) {
       await rollbackItemState(db, itemType, entityId, "Failed to assemble canonical V5 shielding transaction via WASM engine.");
       return NextResponse.json<PcztFinalizeResponse>(

@@ -19,6 +19,9 @@ import {
   RefreshCw,
   ExternalLink,
   Sparkles,
+  Eye,
+  EyeOff,
+  ArrowRight,
 } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { StatusBadge } from "@/components/ui/StatusBadge";
@@ -27,6 +30,11 @@ import { XLogo } from "@/components/ui/XLogo";
 import { formatUsd, formatZecValue, truncateAddress, getZcashExplorerUrl } from "@/lib/utils";
 import { useZecPrice } from "@/lib/price-service";
 import { prewarmProverInBackground } from "@/lib/pczt/pczt-client-prover";
+import { ZnsIdentityBanner } from "@/components/dashboard/ZnsIdentityBanner";
+import { DashboardHub } from "@/components/dashboard/DashboardSidebar";
+import { TipModal } from "@/components/modals/TipModal";
+import { RequestModal } from "@/components/modals/RequestModal";
+import { PayLinkModal } from "@/components/modals/PayLinkModal";
 
 export interface DashboardOverviewProps {
   user: {
@@ -35,10 +43,13 @@ export interface DashboardOverviewProps {
     name?: string;
     username?: string;
     profileImageUrl?: string;
+    znsName?: string | null;
     referralCount?: number;
     referralRewardsZec?: number;
     referralPoints?: number;
   };
+  activeHub?: DashboardHub;
+  onSelectHub?: (hub: DashboardHub) => void;
   onOpenTip: () => void;
   onOpenRequest: () => void;
   onOpenPayLink: () => void;
@@ -48,6 +59,8 @@ export interface DashboardOverviewProps {
 
 export function DashboardOverview({
   user,
+  activeHub = "home",
+  onSelectHub,
   onOpenTip,
   onOpenRequest,
   onOpenPayLink,
@@ -55,6 +68,8 @@ export function DashboardOverview({
   onLogout,
 }: DashboardOverviewProps) {
   const [activeFilter, setActiveFilter] = useState<"all" | "received" | "sent">("all");
+  const [privacyView, setPrivacyView] = useState<"owner" | "public">("owner");
+  const [receiveTab, setReceiveTab] = useState<"request" | "paylink">("request");
   const [copiedLink, setCopiedLink] = useState(false);
   const [copiedTxidMap, setCopiedTxidMap] = useState<Record<string, boolean>>({});
   const [copiedPayLinkMap, setCopiedPayLinkMap] = useState<Record<string, boolean>>({});
@@ -452,240 +467,358 @@ export function DashboardOverview({
   const safePriceUsd = typeof priceUsd === "number" && !isNaN(priceUsd) ? priceUsd : 38.5;
 
   return (
-    <div className="w-full max-w-2xl mx-auto px-3.5 sm:px-6 py-2 sm:py-6 pb-28 sm:pb-8 space-y-5 sm:space-y-6">
-      {/* 1. Central Balance / Overview Card */}
-      <div className="p-5 sm:p-8 bg-white border border-butter-300 rounded-[28px] sm:rounded-[32px] shadow-elevated space-y-5 sm:space-y-6 text-left relative overflow-hidden">
-        {/* Live ZEC Price Badge */}
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5 shrink-0">
-            {safePendingTotal > 0 ? (
-              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0" />
-            ) : (
-              <span className="w-2 h-2 rounded-full bg-brown-300 shrink-0" />
-            )}
-            <span className="text-[10px] sm:text-xs font-bold uppercase tracking-wider text-brown-500 whitespace-nowrap">
-              {safePendingTotal > 0 ? "Claimable Escrow" : "Escrow Balance"}
-            </span>
+    <div className="w-full max-w-5xl mx-auto px-4 sm:px-6 space-y-4">
+      {/* Page Eyebrow + Header */}
+      <div className="flex items-center justify-between gap-3">
+        <div className="space-y-1 text-left min-w-0">
+          <div className="flex items-center gap-2">
+            <span className="w-3.5 h-[2px] bg-[#C89B62] rounded-full shrink-0" />
+            <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-brown-500">
+              {activeHub === "home" ? "HOME" : activeHub === "send" ? "SEND & TIP" : activeHub === "receive" ? "GET PAID" : "ACTIVITY"}
+            </p>
           </div>
-
-          <button
-            type="button"
-            onClick={() => refetchPrice()}
-            title="Click to refresh live ZEC price"
-            className="cursor-pointer flex items-center gap-1 sm:gap-1.5 px-2 py-0.5 sm:px-2.5 sm:py-1 bg-butter-50 hover:bg-butter-100 border border-butter-200 rounded-full transition-all text-[10px] sm:text-[11px] font-mono font-bold text-brown-800 shadow-subtle shrink-0 whitespace-nowrap active:scale-95"
-          >
-            <span className="whitespace-nowrap">1 ZEC ≈ {formatUsd(safePriceUsd)}</span>
-            <span className={`text-[9px] sm:text-[10px] font-semibold flex items-center whitespace-nowrap ${safeChange24h >= 0 ? "text-emerald-600" : "text-rose-600"}`}>
-              {safeChange24h >= 0 ? <TrendingUp className="w-2.5 h-2.5 sm:w-3 sm:h-3 inline mr-0.5 shrink-0" /> : <TrendingDown className="w-2.5 h-2.5 sm:w-3 sm:h-3 inline mr-0.5 shrink-0" />}
-              {safeChange24h >= 0 ? "+" : ""}{safeChange24h.toFixed(1)}%
-            </span>
-          </button>
+          <h1 className="text-xl sm:text-2xl font-bold text-brown-950 tracking-tight truncate">
+            {activeHub === "home"
+              ? "Your money"
+              : activeHub === "send"
+              ? "Send a tip"
+              : activeHub === "receive"
+              ? "Get paid"
+              : "Activity"}
+          </h1>
         </div>
 
-        <div className="text-center space-y-2 py-2">
-          {safePendingTotal > 0 ? (
-            <>
-              <p className="text-[11px] sm:text-xs font-bold uppercase tracking-wider text-emerald-700">
-                Claimable Escrow Balance
-              </p>
-              <p className="text-3xl sm:text-5xl font-mono font-extrabold text-brown-950 tracking-tight">
-                {formatZecValue(safePendingTotal)} <span className="text-xl sm:text-2xl font-bold text-brown-700">ZEC</span>
-              </p>
-              <p className="text-xs font-medium text-brown-500">
-                ≈ {formatZecToUsd(safePendingTotal)} USD
-                {syncingTips.length > 0 && allClaimable.length === 0 && (
-                  <span className="block text-amber-600 font-semibold mt-1">
-                    ({syncingTips.length} transaction currently syncing escrow payout...)
-                  </span>
-                )}
-              </p>
-            </>
-          ) : (
-            <>
-              <p className="text-[11px] sm:text-xs font-bold uppercase tracking-wider text-brown-400">
-                Claimable Escrow Balance
-              </p>
-              <p className="text-3xl sm:text-5xl font-mono font-extrabold text-brown-950 tracking-tight">
-                0.00 <span className="text-xl sm:text-2xl font-bold text-brown-700">ZEC</span>
-              </p>
-              <p className="text-xs font-medium text-brown-500">
-                ≈ $0.00 USD
-              </p>
-            </>
-          )}
-
-          {/* Secondary Metrics: Historical Disbursed & Inflow/Outflow */}
-          <div className="pt-2 flex flex-col sm:flex-row items-center justify-center gap-2">
-            {safeClaimedTotal > 0 && (
-              <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-emerald-50/90 border border-emerald-200 rounded-full text-xs shadow-subtle">
-                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                <span className="text-[11px] font-semibold text-emerald-800">Total All-Time Disbursed:</span>
-                <span className="font-mono font-bold text-emerald-950">
-                  {formatZecValue(safeClaimedTotal)} ZEC
-                </span>
-              </div>
-            )}
-            <div className="inline-flex items-center gap-3 px-3.5 py-1.5 bg-butter-50/80 border border-butter-200/90 rounded-full text-xs shadow-subtle divide-x divide-butter-300">
-              <div className="flex items-center gap-1.5 text-emerald-800">
-                <ArrowDownLeft className="w-3.5 h-3.5 text-emerald-600" />
-                <span className="text-[11px] font-semibold text-brown-600">Received:</span>
-                <span className="font-mono font-bold text-emerald-950">
-                  +{formatZecValue(safeClaimedTotal + safePendingTotal)} ZEC
-                </span>
-              </div>
-              <div className="flex items-center gap-1.5 pl-3 text-rose-800">
-                <ArrowUpRight className="w-3.5 h-3.5 text-rose-600" />
-                <span className="text-[11px] font-semibold text-brown-600">Sent:</span>
-                <span className="font-mono font-bold text-rose-950">
-                  -{formatZecValue(safeSentTotal)} ZEC
-                </span>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* Claim All Banner Pill if user has pending tips, else Share Link Banner */}
-        {pendingTips.length > 0 ? (
-          <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-2xl flex items-center justify-between gap-3 shadow-subtle animate-in fade-in">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-subtle">
-                <Shield className="w-4 h-4 text-white" />
-              </div>
-              <div className="min-w-0">
-                <p className="text-xs font-bold text-emerald-950 truncate">
-                  {pendingTips.length === 1 ? "1 Payment Ready to Disburse" : `${pendingTips.length} Payments Ready to Disburse`}
-                </p>
-                <p className="text-[11px] text-emerald-700 font-mono">
-                  {formatZecValue(safePendingTotal)} ZEC ready to claim
-                </p>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={handleTriggerClaim}
-              className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-subtle transition-all shrink-0 active:scale-95 flex items-center gap-1.5"
-            >
-              <span>Claim</span>
-              <ArrowUpRight className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        ) : (
-          <div className="p-3.5 bg-butter-50 border border-butter-200 rounded-2xl flex items-center justify-between gap-3 shadow-subtle animate-in fade-in">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <div className="w-9 h-9 rounded-xl bg-butter-200 text-brown-900 flex items-center justify-center shrink-0 shadow-subtle">
-                <Share2 className="w-4 h-4 text-brown-800" />
-              </div>
-              <div className="min-w-0">
-                <p className="text-xs font-bold text-brown-900 truncate">
-                  Your Tip Link is Active
-                </p>
-                <p className="text-[11px] text-brown-600 truncate font-mono">
-                  {tipUrl.replace(/^https?:\/\//, "")}
-                </p>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={handleCopyTipLink}
-              className="px-3.5 py-2 bg-brown-900 hover:bg-brown-950 text-white font-bold text-xs rounded-xl shadow-subtle transition-all shrink-0 active:scale-95 flex items-center gap-1.5"
-            >
-              {copiedLink ? <Check className="w-3.5 h-3.5 text-emerald-300" /> : <Copy className="w-3.5 h-3.5" />}
-              <span>{copiedLink ? "Copied!" : "Copy Link"}</span>
-            </button>
-          </div>
-        )}
-
-        {/* Mobile Action Button */}
-        <div className="sm:hidden pt-2">
-          {safePendingTotal > 0 ? (
-            <button
-              onClick={handleTriggerClaim}
-              className="w-full py-3.5 px-4 bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-sm rounded-2xl shadow-elevated transition-all flex items-center justify-center gap-2 active:scale-95"
-            >
-              <Shield className="w-4 h-4 text-emerald-200" />
-              <span>
-                {pendingTips.length > 1
-                  ? `Claim Pending Tips (1 of ${pendingTips.length})`
-                  : `Claim ${formatZecValue(safePendingTotal)} ZEC to Wallet`}
-              </span>
-            </button>
-          ) : (
-            <button
-              onClick={onOpenTip}
-              className="w-full py-3.5 px-4 bg-brown-900 hover:bg-brown-950 text-white font-bold text-sm rounded-2xl shadow-elevated transition-all flex items-center justify-center gap-2 active:scale-95"
-            >
-              <Send className="w-4 h-4 text-butter-200" />
-              <span>Send a Shielded Tip</span>
-            </button>
-          )}
-        </div>
-
-        {/* Desktop 4 Action Tiles Grid */}
-        <div className="hidden sm:grid grid-cols-4 gap-3 pt-2">
-          {/* Tile 1: Tip */}
-          <button
-            onClick={onOpenTip}
-            className="flex flex-col items-center justify-center p-3.5 bg-butter-50 hover:bg-butter-100 border border-butter-200 hover:border-butter-300 rounded-2xl transition-all active:scale-95 group shadow-subtle"
-          >
-            <div className="w-10 h-10 rounded-xl bg-brown-900 text-white flex items-center justify-center shadow-subtle group-hover:scale-105 transition-all mb-2">
-              <Send className="w-4 h-4" />
-            </div>
-            <span className="text-xs font-bold text-brown-900">Tip</span>
-          </button>
-
-          {/* Tile 2: Request */}
-          <button
-            onClick={onOpenRequest}
-            className="flex flex-col items-center justify-center p-3.5 bg-butter-50 hover:bg-butter-100 border border-butter-200 hover:border-butter-300 rounded-2xl transition-all group shadow-subtle"
-          >
-            <div className="w-10 h-10 rounded-xl bg-white border border-butter-300 text-brown-900 flex items-center justify-center shadow-subtle group-hover:scale-105 transition-all mb-2">
-              <Inbox className="w-4 h-4" />
-            </div>
-            <span className="text-xs font-bold text-brown-900">Request</span>
-          </button>
-
-          {/* Tile 3: PayLink */}
-          <button
-            onClick={onOpenPayLink}
-            className="flex flex-col items-center justify-center p-3.5 bg-butter-50 hover:bg-butter-100 border border-butter-200 hover:border-butter-300 rounded-2xl transition-all group shadow-subtle"
-          >
-            <div className="w-10 h-10 rounded-xl bg-white border border-butter-300 text-brown-900 flex items-center justify-center shadow-subtle group-hover:scale-105 transition-all mb-2">
-              <Link2 className="w-4 h-4" />
-            </div>
-            <span className="text-xs font-bold text-brown-900">PayLink</span>
-          </button>
-
-          {/* Tile 4: Claim */}
-          <button
-            onClick={handleTriggerClaim}
-            disabled={safePendingTotal <= 0}
-            className="flex flex-col items-center justify-center p-3.5 bg-butter-50 hover:bg-butter-100 border border-butter-200 hover:border-butter-300 rounded-2xl transition-all group disabled:opacity-50 disabled:pointer-events-none shadow-subtle relative"
-          >
-            {pendingTips.length > 1 && (
-              <span className="absolute -top-1.5 -right-1.5 px-1.5 py-0.5 bg-emerald-600 text-white text-[9px] font-bold rounded-full shadow-subtle">
-                {pendingTips.length}
-              </span>
-            )}
-            <div className="w-10 h-10 rounded-xl bg-brown-900 text-white flex items-center justify-center shadow-subtle group-hover:scale-105 transition-all mb-2">
-              <Shield className="w-4 h-4" />
-            </div>
-            <span className="text-xs font-bold text-brown-900">
-              {pendingTips.length > 1 ? "Claim All" : "Claim"}
-            </span>
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={() => refetchPrice()}
+          title="Click to refresh live ZEC price"
+          className="cursor-pointer flex items-center gap-1.5 px-2.5 py-1.5 bg-white hover:bg-butter-50 border border-butter-300 rounded-full transition-all text-[11px] sm:text-xs font-mono font-bold text-brown-800 shadow-subtle shrink-0 whitespace-nowrap active:scale-95"
+        >
+          <span>1 ZEC ≈ {formatUsd(safePriceUsd)}</span>
+          <span className={`text-[10px] sm:text-[11px] font-semibold flex items-center ${safeChange24h >= 0 ? "text-emerald-600" : "text-rose-600"}`}>
+            {safeChange24h >= 0 ? <TrendingUp className="w-3 h-3 inline mr-0.5" /> : <TrendingDown className="w-3 h-3 inline mr-0.5" />}
+            {safeChange24h >= 0 ? "+" : ""}{safeChange24h.toFixed(1)}%
+          </span>
+        </button>
       </div>
 
-      {/* 2. Recent Activity Section */}
+      {/* HUB: SEND & TIP */}
+      {activeHub === "send" && (
+        <div className="space-y-4">
+          <div className="hidden lg:block max-w-xl">
+            <TipModal
+              isOpen
+              inline
+              onClose={() => {}}
+              onSuccess={() => {
+                fetchLiveActivity();
+              }}
+            />
+          </div>
+
+          <div className="lg:hidden p-6 bg-white border border-butter-300 rounded-2xl shadow-subtle space-y-4 text-left max-w-xl">
+            <div className="w-11 h-11 rounded-xl bg-brown-900 text-white flex items-center justify-center">
+              <Send className="w-5 h-5" />
+            </div>
+            <div className="space-y-1">
+              <h3 className="text-lg font-bold text-brown-950">Tip any 𝕏 Handle in ZEC</h3>
+              <p className="text-xs sm:text-sm text-brown-600 leading-relaxed">
+                Funds land in an isolated per-tip escrow and settle into the recipient&apos;s shielded wallet or bound <code className="font-mono">.zcash</code> name when claimed.
+              </p>
+            </div>
+            <Button onClick={onOpenTip} variant="primary" className="w-full h-11 text-sm font-semibold cursor-pointer">
+              <span>Start Shielded Tip</span>
+              <ArrowRight className="w-4 h-4 ml-2" />
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {/* HUB: GET PAID */}
+      {activeHub === "receive" && (
+        <div className="space-y-5">
+          {/* Desktop: Inline Switcher + Form */}
+          <div className="hidden lg:block space-y-5 max-w-xl">
+            <div className="inline-flex p-1 bg-white border border-butter-300 rounded-xl shadow-subtle">
+              <button
+                type="button"
+                onClick={() => setReceiveTab("request")}
+                className={`flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                  receiveTab === "request" ? "bg-brown-900 text-white" : "text-brown-600 hover:text-brown-950"
+                }`}
+              >
+                <Inbox className="w-3.5 h-3.5" />
+                <span>Payment Request</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setReceiveTab("paylink")}
+                className={`flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                  receiveTab === "paylink" ? "bg-brown-900 text-white" : "text-brown-600 hover:text-brown-950"
+                }`}
+              >
+                <Link2 className="w-3.5 h-3.5" />
+                <span>PayLink Invoice</span>
+              </button>
+            </div>
+
+            {receiveTab === "request" ? (
+              <RequestModal isOpen inline onClose={() => {}} />
+            ) : (
+              <PayLinkModal isOpen inline onClose={() => {}} />
+            )}
+          </div>
+
+          {/* Mobile: Popup Modal Launchers */}
+          <div className="grid grid-cols-1 gap-4 lg:hidden">
+            <div className="p-6 bg-white border border-butter-300 rounded-2xl shadow-subtle space-y-4 text-left flex flex-col justify-between">
+              <div className="space-y-3">
+                <div className="w-11 h-11 rounded-xl bg-butter-100 border border-butter-300 text-brown-900 flex items-center justify-center">
+                  <Inbox className="w-5 h-5" />
+                </div>
+                <div className="space-y-1">
+                  <h3 className="text-lg font-bold text-brown-950">Payment Request</h3>
+                  <p className="text-xs text-brown-600 leading-relaxed">
+                    Send a private 1-to-1 request to a specific 𝕏 handle. Only the designated recipient can view the escrow address and pay.
+                  </p>
+                </div>
+              </div>
+              <Button onClick={onOpenRequest} variant="primary" className="w-full h-11 text-sm font-semibold cursor-pointer">
+                <span>Create Payment Request</span>
+                <ArrowRight className="w-4 h-4 ml-2" />
+              </Button>
+            </div>
+
+            <div className="p-6 bg-white border border-butter-300 rounded-2xl shadow-subtle space-y-4 text-left flex flex-col justify-between">
+              <div className="space-y-3">
+                <div className="w-11 h-11 rounded-xl bg-butter-100 border border-butter-300 text-brown-900 flex items-center justify-center">
+                  <Link2 className="w-5 h-5" />
+                </div>
+                <div className="space-y-1">
+                  <h3 className="text-lg font-bold text-brown-950">PayLink Invoice</h3>
+                  <p className="text-xs text-brown-600 leading-relaxed">
+                    Generate a shareable checkout link &amp; ZIP-321 QR code anyone can pay, settling automatically to your bound <code className="font-mono">.zcash</code> address.
+                  </p>
+                </div>
+              </div>
+              <Button onClick={onOpenPayLink} variant="outline" className="w-full h-11 text-sm font-semibold cursor-pointer">
+                <span>Generate PayLink Invoice</span>
+                <ArrowRight className="w-4 h-4 ml-2" />
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* HUB: HOME */}
+      {activeHub === "home" && (
+        <>
+          <div
+            className="p-6 sm:p-8 min-h-[224px] sm:min-h-[252px] bg-[#140E10] text-[#FAF6EE] border border-[#2C1E22] rounded-2xl shadow-elevated flex flex-col justify-between gap-6 text-left"
+            style={{
+              backgroundImage:
+                "radial-gradient(circle at 88% 22%, rgba(222, 207, 168, 0.16), transparent 52%)",
+            }}
+          >
+            <div className="flex items-center justify-between gap-3 flex-wrap">
+              <div className="inline-flex p-1 rounded-lg bg-[#241A1D] border border-[#36262B]">
+                <button
+                  type="button"
+                  onClick={() => setPrivacyView("owner")}
+                  className={`flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-semibold transition-all cursor-pointer ${
+                    privacyView === "owner"
+                      ? "bg-[#FAF6EE] text-[#140C0E]"
+                      : "text-[#BFAFB4] hover:text-[#FAF6EE]"
+                  }`}
+                >
+                  <Eye className="w-3.5 h-3.5" />
+                  <span>What you see</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPrivacyView("public")}
+                  className={`flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-semibold transition-all cursor-pointer ${
+                    privacyView === "public"
+                      ? "bg-[#FAF6EE] text-[#140C0E]"
+                      : "text-[#BFAFB4] hover:text-[#FAF6EE]"
+                  }`}
+                >
+                  <EyeOff className="w-3.5 h-3.5" />
+                  <span>What the public sees</span>
+                </button>
+              </div>
+
+              {safePendingTotal > 0 && (
+                <button
+                  type="button"
+                  onClick={handleTriggerClaim}
+                  className="px-4 py-1.5 bg-[#DECFA8] hover:bg-[#EDE3CC] text-[#140C0E] font-semibold text-xs rounded-lg transition-all flex items-center gap-1.5 cursor-pointer shadow-sm"
+                >
+                  <Shield className="w-3.5 h-3.5" />
+                  <span>{pendingTips.length > 1 ? `Claim All (${pendingTips.length})` : "Claim Balance"}</span>
+                </button>
+              )}
+            </div>
+
+            {privacyView === "owner" ? (
+              <div className="space-y-5">
+                <div className="space-y-1.5">
+                  <p className="text-xs font-medium text-[#BFAFB4]">
+                    {safePendingTotal > 0 ? "Claimable balance" : "Shielded balance"}
+                  </p>
+                  <p className="text-4xl sm:text-[42px] leading-tight font-bold tracking-tight text-[#FAF6EE] tabular-nums">
+                    {formatZecValue(safePendingTotal)}{" "}
+                    <span className="text-xl font-medium text-[#BFAFB4]">ZEC</span>
+                    <span className="ml-2.5 text-sm font-normal text-[#967E85]">
+                      ≈ {safePendingTotal > 0 ? formatZecToUsd(safePendingTotal) : "$0.00"}
+                    </span>
+                  </p>
+                  <p className="text-xs text-[#967E85] pt-0.5">
+                    Only you can see this.
+                    {syncingTips.length > 0 && allClaimable.length === 0 && (
+                      <span className="ml-2 text-amber-400 font-medium">
+                        ({syncingTips.length} syncing on-chain...)
+                      </span>
+                    )}
+                  </p>
+                </div>
+
+                <div className="inline-flex flex-wrap items-center rounded-lg bg-[#21171A] border border-[#342529] divide-x divide-[#342529] text-xs">
+                  <div className="px-3 py-1.5 flex items-center gap-1.5">
+                    <ArrowDownLeft className="w-3.5 h-3.5 text-emerald-400" />
+                    <span className="text-[#967E85]">In</span>
+                    <span className="font-mono font-semibold text-[#FAF6EE]">+{formatZecValue(safeClaimedTotal + safePendingTotal)}</span>
+                  </div>
+                  <div className="px-3 py-1.5 flex items-center gap-1.5">
+                    <ArrowUpRight className="w-3.5 h-3.5 text-rose-400" />
+                    <span className="text-[#967E85]">Out</span>
+                    <span className="font-mono font-semibold text-[#FAF6EE]">-{formatZecValue(safeSentTotal)}</span>
+                  </div>
+                  {safeClaimedTotal > 0 && (
+                    <div className="px-3 py-1.5 flex items-center gap-1.5 text-emerald-300">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span className="font-mono font-semibold">{formatZecValue(safeClaimedTotal)} ZEC</span>
+                    </div>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div className="py-1 space-y-1">
+                <p className="text-xs font-medium text-[#BFAFB4]">
+                  Anyone looking at the blockchain
+                </p>
+                <p className="text-3xl sm:text-4xl font-mono font-bold tracking-widest text-[#967E85]">
+                  ••••••
+                </p>
+                <p className="text-xs text-[#967E85]">
+                  Shielded payouts and wallet balances stay hidden on Zcash.
+                </p>
+              </div>
+            )}
+          </div>
+
+          {/* 2-Column Home Grid: Left (Identity & Tip Link) | Right (Recent Activity Preview) */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+            <div className="p-5 bg-white border border-butter-300 rounded-2xl shadow-subtle space-y-4 text-left">
+              <h3 className="text-sm font-bold text-brown-950">Identity &amp; Tip Link</h3>
+
+              <div className="p-3.5 bg-butter-50 border border-butter-200 rounded-xl flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-9 h-9 rounded-lg bg-white border border-butter-300 text-brown-900 flex items-center justify-center shrink-0">
+                    <Share2 className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-brown-950 truncate">Public Tip Link</p>
+                    <p className="text-xs text-brown-600 truncate font-mono">
+                      {tipUrl.replace(/^https?:\/\//, "")}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleCopyTipLink}
+                  className="px-3 py-1.5 bg-brown-900 hover:bg-brown-950 text-white font-semibold text-xs rounded-lg transition-all shrink-0 cursor-pointer flex items-center gap-1.5"
+                >
+                  {copiedLink ? <Check className="w-3.5 h-3.5 text-emerald-300" /> : <Copy className="w-3.5 h-3.5" />}
+                  <span>{copiedLink ? "Copied" : "Copy"}</span>
+                </button>
+              </div>
+
+              <ZnsIdentityBanner username={user?.username} />
+            </div>
+
+            {/* Right Card: Recent Activity Preview */}
+            <div className="p-5 bg-white border border-butter-300 rounded-2xl shadow-subtle space-y-3 text-left">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-bold text-brown-950">Recent activity</h3>
+                <button
+                  type="button"
+                  onClick={() => onSelectHub?.("activity")}
+                  className="text-xs font-semibold text-brown-500 hover:text-brown-950 underline cursor-pointer"
+                >
+                  See all
+                </button>
+              </div>
+
+              {isLoadingActivity && activity.length === 0 ? (
+                <div className="py-8 text-center space-y-2">
+                  <RefreshCw className="w-4 h-4 text-brown-400 animate-spin mx-auto" />
+                  <p className="text-xs text-brown-500">Syncing activity...</p>
+                </div>
+              ) : activity.length === 0 ? (
+                <div className="py-8 text-center space-y-1">
+                  <p className="text-xs text-brown-500">
+                    Nothing yet. Tips, requests, and invoices you send or receive will show up here.
+                  </p>
+                </div>
+              ) : (
+                <div className="divide-y divide-butter-200">
+                  {activity.slice(0, 4).map((item) => {
+                    const rowTitle =
+                      item.type === "received"
+                        ? item.isAnonymous
+                          ? "Tip from Anonymous"
+                          : `Tip from @${item.senderHandle || "supporter"}`
+                        : item.type === "paylink"
+                        ? item.title || `PayLink /${item.slug}`
+                        : item.type === "request"
+                        ? item.isIncoming
+                          ? `Request from @${item.requesterHandle || "someone"}`
+                          : `Request to @${item.targetHandle || "recipient"}`
+                        : `Tip to @${item.recipientHandle || "creator"}`;
+                    return (
+                      <div key={`${item.type}-${item.id}`} className="py-2.5 flex items-center justify-between gap-2 text-xs">
+                        <div className="min-w-0">
+                          <p className="font-semibold text-brown-950 truncate">{rowTitle}</p>
+                          <p className="text-[11px] text-brown-500">{item.date}</p>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="font-mono font-semibold text-brown-900">
+                            {item.amountZec} ZEC
+                          </span>
+                          <StatusBadge status={item.status} />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* HUB: ACTIVITY (Full Interactive Feed) */}
+      {activeHub === "activity" && (
       <div className="space-y-3 text-left">
-        <div className="flex items-center justify-between">
-          <h3 className="text-base font-bold text-brown-950">Recent Activity</h3>
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <h3 className="text-base font-bold text-brown-950">All Activity</h3>
           <div className="flex gap-1 bg-white border border-butter-300 p-0.5 rounded-full shadow-subtle">
             {(["all", "received", "sent"] as const).map((filter) => (
               <button
                 key={filter}
                 onClick={() => setActiveFilter(filter)}
-                className={`px-3 py-1 text-xs font-semibold rounded-full capitalize transition-all ${
+                className={`px-3 py-1 text-xs font-semibold rounded-full capitalize transition-all cursor-pointer ${
                   activeFilter === filter
                     ? "bg-brown-900 text-white shadow-sm"
                     : "text-brown-500 hover:text-brown-900"
@@ -768,7 +901,7 @@ export function DashboardOverview({
               return (
                 <div
                   key={item.id}
-                  className="p-4 bg-white border border-butter-300 rounded-2xl flex items-center justify-between gap-3 shadow-subtle hover:border-butter-400 transition-all"
+                  className="p-3.5 sm:p-4 bg-white border border-butter-300 rounded-2xl flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 shadow-subtle hover:border-butter-400 transition-all"
                 >
                   <div className="flex items-center gap-3 min-w-0">
                     <div
@@ -839,7 +972,7 @@ export function DashboardOverview({
                       <div className="flex items-center gap-2 mt-0.5 flex-wrap">
                         <span className="text-[10px] text-brown-400">{item.date}</span>
                         {isPayLink && item.slug && (
-                          <div className="inline-flex items-center gap-1 font-mono text-[10px] bg-butter-100/80 border border-butter-200/80 px-1.5 py-0.5 rounded-md text-brown-700">
+                          <div className="inline-flex items-center gap-1 font-mono text-[10px] bg-butter-50 border border-butter-200 px-1.5 py-0.5 rounded-md text-brown-700">
                             <span>/pay/{item.slug}</span>
                             <button
                               type="button"
@@ -870,7 +1003,7 @@ export function DashboardOverview({
                         )}
                         {/* Clean Perspective-Aware Transaction Hash Link */}
                         {item.txid && (
-                          <div className="inline-flex items-center gap-1 font-mono text-[10px] bg-butter-100/90 border border-butter-200 px-2 py-0.5 rounded-full text-brown-700 shadow-subtle shrink-0">
+                          <div className="inline-flex items-center gap-1 font-mono text-[10px] bg-butter-50 border border-butter-200 px-2 py-0.5 rounded-full text-brown-700 shrink-0">
                             <span title={item.txid} className="whitespace-nowrap font-medium">
                               Tx: {truncateAddress(item.txid, 4, 4)}
                             </span>
@@ -915,7 +1048,7 @@ export function DashboardOverview({
                     </div>
                   </div>
 
-                  <div className="flex flex-col items-end gap-1.5 shrink-0">
+                  <div className="flex flex-row sm:flex-col items-center sm:items-end justify-between sm:justify-start gap-2 pt-2.5 sm:pt-0 border-t border-butter-200/70 sm:border-t-0 shrink-0">
                     <span className="font-mono font-bold text-sm text-brown-950">
                       {isReceivedTip
                         ? `+${formatZecValue(item.amountZec)}`
@@ -1123,6 +1256,7 @@ export function DashboardOverview({
           </div>
         )}
       </div>
+      )}
     </div>
   );
 }
