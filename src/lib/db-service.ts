@@ -3,12 +3,9 @@ import mongoose from "mongoose";
 import { Tip, ITip } from "@/models/Tip";
 import { PaymentRequest, IPaymentRequest } from "@/models/PaymentRequest";
 import { PaymentLink, IPaymentLink } from "@/models/PaymentLink";
-import { generateValidZcashAddress, validateZcashAddress, zallet, ALLOW_PAYMENT_SIMULATION, ZCASH_NETWORK } from "@/lib/zcash";
-const ACTIVE_NETWORK: "mainnet" | "testnet" = ZCASH_NETWORK === "testnet" ? "testnet" : "mainnet";
+import { generateValidZcashAddress, validateZcashAddress, zallet, ALLOW_PAYMENT_SIMULATION } from "@/lib/zcash";
 import { deriveTipEscrowKeypair, deriveTransparentEscrowKey } from "@/lib/escrow/tip-escrow-keys";
 import { checkPayoutCircuitBreaker } from "@/lib/escrow/circuit-breaker";
-import { nearIntents } from "@/lib/near-intents";
-import { SUPPORTED_SWAP_TOKENS } from "@/types/swap";
 import crypto from "crypto";
 
 // In-memory persistent fallback store for development when MongoDB is offline
@@ -312,7 +309,7 @@ export const dbService = {
     memo?: string;
   }) {
     const tipId = new mongoose.Types.ObjectId().toString();
-    const { address: tipTransparentEscrow } = deriveTipEscrowKeypair(tipId, ACTIVE_NETWORK);
+    const { address: tipTransparentEscrow } = deriveTipEscrowKeypair(tipId, "mainnet");
     const amountZats = Math.round(params.amountZec * 100000000);
 
     const tipPayload: any = {
@@ -367,25 +364,13 @@ export const dbService = {
    */
   async claimTip(params: {
     tipId: string;
-    recipientShieldedAddress?: string;
-    payoutMode?: "zec" | "evm";
-    evmTokenId?: string;
-    recipientEvmAddress?: string;
+    recipientShieldedAddress: string;
     claimantXUserId: string;
     claimantUsername?: string;
   }) {
-    const { tipId, claimantXUserId } = params;
-    const payoutMode = params.payoutMode === "evm" ? "evm" : "zec";
-    const recipientShieldedAddress = params.recipientShieldedAddress || "";
+    const { tipId, recipientShieldedAddress, claimantXUserId } = params;
 
-    if (payoutMode === "evm") {
-      if (!params.recipientEvmAddress || !/^0x[a-fA-F0-9]{40}$/.test(params.recipientEvmAddress)) {
-        throw new Error("INVALID_EVM_ADDRESS: Recipient EVM address must be a valid 0x... address.");
-      }
-      if (!params.evmTokenId || !SUPPORTED_SWAP_TOKENS.some((t) => t.id === params.evmTokenId)) {
-        throw new Error("UNSUPPORTED_SWAP_TOKEN: Selected EVM payout token is not supported.");
-      }
-    } else if (!validateZcashAddress(recipientShieldedAddress)) {
+    if (!validateZcashAddress(recipientShieldedAddress)) {
       throw new Error("INVALID_RECIPIENT_ADDRESS: Provided address is not a valid Zcash shielded or transparent address.");
     }
 
@@ -537,38 +522,13 @@ export const dbService = {
 
     // Dispatch Payout directly from the Tip's Unique Escrow Address
     try {
-      const tipKey = deriveTipEscrowKeypair(tipId, ACTIVE_NETWORK);
+      const tipKey = deriveTipEscrowKeypair(tipId, "mainnet");
       const tipEscrowAddr = tipDoc.transparentDepositAddress || tipDoc.escrowDepositAddress || tipKey.address;
 
-      let targetOnChainZecAddress = recipientShieldedAddress;
-      let evmSwapDepositAddress: string | undefined;
-      let estimatedEvmOutput: string | undefined;
-
-      if (payoutMode === "evm") {
-        if (ALLOW_PAYMENT_SIMULATION || process.env.NODE_ENV === "test") {
-          evmSwapDepositAddress = tipEscrowAddr;
-          targetOnChainZecAddress = tipEscrowAddr;
-          estimatedEvmOutput = "0.0000";
-        } else {
-          const { quoteResponse } = await nearIntents.requestZecToEvmQuote({
-            toTokenId: params.evmTokenId!,
-            zecAmount: netPayoutZec,
-            recipientEvmAddress: params.recipientEvmAddress!,
-            refundZecAddress: tipEscrowAddr,
-          });
-          if (!quoteResponse.quote?.depositAddress) {
-            throw new Error("ONE_CLICK_QUOTE_MISSING_DEPOSIT: NEAR Intents 1Click did not return a ZEC deposit address.");
-          }
-          evmSwapDepositAddress = quoteResponse.quote.depositAddress;
-          targetOnChainZecAddress = quoteResponse.quote.depositAddress;
-          estimatedEvmOutput = quoteResponse.quote.amountOutFormatted;
-        }
-      }
-
       const payoutResult = await zallet.sendShieldedPayout(
-        targetOnChainZecAddress,
+        recipientShieldedAddress,
         netPayoutZec,
-        payoutMode === "evm" ? undefined : (tipDoc.memo || "VeilX Shielded Claim"),
+        tipDoc.memo || "VeilX Shielded Claim",
         undefined,
         tipDoc.fundingTxid,
         tipEscrowAddr,
@@ -582,15 +542,14 @@ export const dbService = {
             $set: {
               status: "PENDING_VERIFICATION",
               payoutOpid: payoutResult.opid,
-              recipientShieldedAddress: payoutMode === "evm" ? params.recipientEvmAddress : recipientShieldedAddress,
+              recipientShieldedAddress,
             },
           });
         } else {
           const inMemIndex = memoryStore.tips.findIndex((t) => t._id === tipId || t.id === tipId);
           memoryStore.tips[inMemIndex].status = "PENDING_VERIFICATION";
           memoryStore.tips[inMemIndex].payoutOpid = payoutResult.opid;
-          memoryStore.tips[inMemIndex].recipientShieldedAddress =
-            payoutMode === "evm" ? params.recipientEvmAddress : recipientShieldedAddress;
+          memoryStore.tips[inMemIndex].recipientShieldedAddress = recipientShieldedAddress;
         }
 
         return {
@@ -603,17 +562,6 @@ export const dbService = {
 
       const payoutTxid = payoutResult.txid!;
 
-      if (payoutMode === "evm" && evmSwapDepositAddress && !(ALLOW_PAYMENT_SIMULATION || process.env.NODE_ENV === "test")) {
-        nearIntents
-          .submitDepositTx({
-            txHash: payoutTxid,
-            depositAddress: evmSwapDepositAddress,
-          })
-          .catch((e) => console.warn("[1Click Leg 2] submitDepositTx notice:", e?.message || e));
-      }
-
-      const savedRecipient = payoutMode === "evm" ? params.recipientEvmAddress! : recipientShieldedAddress;
-
       // Finalize State to CLAIMED
       if (isMongo) {
         const finalized = await Tip.findByIdAndUpdate(
@@ -621,7 +569,7 @@ export const dbService = {
           {
             $set: {
               status: "CLAIMED",
-              recipientShieldedAddress: savedRecipient,
+              recipientShieldedAddress,
               claimTxid: payoutTxid,
               claimedAt: new Date(),
             },
@@ -630,30 +578,16 @@ export const dbService = {
         ).lean();
 
         memoryStore.usedTxids.add(payoutTxid);
-        return {
-          success: true,
-          tip: finalized,
-          claimTxid: payoutTxid,
-          payoutMode,
-          evmSwapDepositAddress,
-          estimatedEvmOutput,
-        };
+        return { success: true, tip: finalized, claimTxid: payoutTxid };
       } else {
         const inMemIndex = memoryStore.tips.findIndex((t) => t._id === tipId || t.id === tipId);
         memoryStore.tips[inMemIndex].status = "CLAIMED";
-        memoryStore.tips[inMemIndex].recipientShieldedAddress = savedRecipient;
+        memoryStore.tips[inMemIndex].recipientShieldedAddress = recipientShieldedAddress;
         memoryStore.tips[inMemIndex].claimTxid = payoutTxid;
         memoryStore.tips[inMemIndex].claimedAt = new Date();
         memoryStore.usedTxids.add(payoutTxid);
 
-        return {
-          success: true,
-          tip: memoryStore.tips[inMemIndex],
-          claimTxid: payoutTxid,
-          payoutMode,
-          evmSwapDepositAddress,
-          estimatedEvmOutput,
-        };
+        return { success: true, tip: memoryStore.tips[inMemIndex], claimTxid: payoutTxid };
       }
     } catch (payoutError: any) {
       // Safe Handling on Payout Error:
@@ -1583,7 +1517,7 @@ export const dbService = {
     }
 
     const reqId = new mongoose.Types.ObjectId().toString();
-    const { address: transparentEscrow } = deriveTipEscrowKeypair(reqId, ACTIVE_NETWORK);
+    const { address: transparentEscrow } = deriveTipEscrowKeypair(reqId, "mainnet");
 
     const payload = {
       _id: reqId,
@@ -1775,7 +1709,7 @@ export const dbService = {
     }
 
     const slug = `inv_${crypto.randomBytes(4).toString("hex")}`;
-    const { address: transparentEscrow } = deriveTipEscrowKeypair(slug, ACTIVE_NETWORK);
+    const { address: transparentEscrow } = deriveTipEscrowKeypair(slug, "mainnet");
 
     const payload = {
       creatorUserId: params.creatorUserId,
@@ -2213,7 +2147,7 @@ export const dbService = {
     }
 
     // 2. Verify that the payer's transaction has at least 1 confirmation
-    const paylinkKey = deriveTipEscrowKeypair(slug, ACTIVE_NETWORK);
+    const paylinkKey = deriveTipEscrowKeypair(slug, "mainnet");
     const escrowAddr = link.escrowDepositAddress || link.transparentDepositAddress || paylinkKey.address;
 
     let payableAmountZec = link.amountZec;
@@ -2270,36 +2204,15 @@ export const dbService = {
     } catch (err: any) {
       const rawMsg = err?.message || String(err);
       const errMsg = rawMsg.replace(/t1[a-zA-Z0-9]{33}/g, "shielded escrow vault");
-      const nextRetryCount = (link.forwardRetryCount || 0) + 1;
-      const backoffScheduleMs = [30_000, 120_000, 600_000, 1_800_000];
-      const backoffMs = backoffScheduleMs[Math.min(nextRetryCount - 1, backoffScheduleMs.length - 1)];
-      const exhausted = nextRetryCount >= 8;
-      const nextStatus = exhausted ? "FAILED" : "FORWARD_PENDING";
-      const nextRetryAt = new Date(Date.now() + backoffMs);
-
-      try {
-        await connectToDatabase();
-        await PaymentLink.findOneAndUpdate(
-          { slug },
-          {
-            $set: {
-              status: nextStatus,
-              payoutError: errMsg,
-              forwardRetryCount: nextRetryCount,
-              nextForwardRetryAt: nextRetryAt,
-              updatedAt: new Date(),
-            },
-          }
-        );
-      } catch (dbErr: any) {
-        console.error("[dbService] Failed to persist PayLink retry backoff:", dbErr?.message || dbErr);
-      }
+      await connectToDatabase().catch(() => {});
+      await PaymentLink.findOneAndUpdate(
+        { slug },
+        { $set: { status: "FORWARD_PENDING", payoutError: errMsg, updatedAt: new Date() } }
+      ).catch(() => {});
       const inMem = memoryStore.paylinks.find((l) => l.slug === slug);
       if (inMem) {
-        inMem.status = nextStatus;
+        inMem.status = "FORWARD_PENDING";
         inMem.payoutError = errMsg;
-        inMem.forwardRetryCount = nextRetryCount;
-        inMem.nextForwardRetryAt = nextRetryAt;
         inMem.updatedAt = new Date();
       }
       throw new Error(`PAYOUT_RETRY_FAILED: ${errMsg}`);
@@ -2366,7 +2279,7 @@ export const dbService = {
     }
 
     // 2. Verify that the payer's transaction has at least 1 confirmation
-    const reqKey = deriveTipEscrowKeypair(id, ACTIVE_NETWORK);
+    const reqKey = deriveTipEscrowKeypair(id, "mainnet");
     const escrowAddr = request.escrowDepositAddress || request.transparentDepositAddress || reqKey.address;
 
     let payableAmountZec = request.amountZec;
@@ -2423,36 +2336,15 @@ export const dbService = {
     } catch (err: any) {
       const rawMsg = err?.message || String(err);
       const errMsg = rawMsg.replace(/t1[a-zA-Z0-9]{33}/g, "shielded escrow vault");
-      const nextRetryCount = (request.forwardRetryCount || 0) + 1;
-      const backoffScheduleMs = [30_000, 120_000, 600_000, 1_800_000];
-      const backoffMs = backoffScheduleMs[Math.min(nextRetryCount - 1, backoffScheduleMs.length - 1)];
-      const exhausted = nextRetryCount >= 8;
-      const nextStatus = exhausted ? "FAILED" : "FORWARD_PENDING";
-      const nextRetryAt = new Date(Date.now() + backoffMs);
-
-      try {
-        await connectToDatabase();
-        await PaymentRequest.findByIdAndUpdate(
-          id,
-          {
-            $set: {
-              status: nextStatus,
-              payoutError: errMsg,
-              forwardRetryCount: nextRetryCount,
-              nextForwardRetryAt: nextRetryAt,
-              updatedAt: new Date(),
-            },
-          }
-        );
-      } catch (dbErr: any) {
-        console.error("[dbService] Failed to persist Request retry backoff:", dbErr?.message || dbErr);
-      }
+      await connectToDatabase().catch(() => {});
+      await PaymentRequest.findByIdAndUpdate(
+        id,
+        { $set: { status: "FORWARD_PENDING", payoutError: errMsg, updatedAt: new Date() } }
+      ).catch(() => {});
       const inMem = memoryStore.requests.find((r) => r._id === id || r.id === id);
       if (inMem) {
-        inMem.status = nextStatus;
+        inMem.status = "FORWARD_PENDING";
         inMem.payoutError = errMsg;
-        inMem.forwardRetryCount = nextRetryCount;
-        inMem.nextForwardRetryAt = nextRetryAt;
         inMem.updatedAt = new Date();
       }
       throw new Error(`PAYOUT_RETRY_FAILED: ${errMsg}`);
@@ -2467,20 +2359,12 @@ export const dbService = {
     let pendingRequests: any[] = [];
     let isMongo = false;
 
-    const now = new Date();
     try {
       await connectToDatabase();
       isMongo = true;
-      const retryFilter = {
-        status: { $in: ["FORWARD_PENDING", "SETTLING"] },
-        $and: [
-          { $or: [{ nextForwardRetryAt: { $exists: false } }, { nextForwardRetryAt: null }, { nextForwardRetryAt: { $lte: now } }] },
-          { $or: [{ forwardRetryCount: { $exists: false } }, { forwardRetryCount: { $lt: 8 } }] },
-        ],
-      };
       const [links, reqs] = await Promise.all([
-        PaymentLink.find(retryFilter).sort({ updatedAt: 1 }).limit(50).lean(),
-        PaymentRequest.find(retryFilter).sort({ updatedAt: 1 }).limit(50).lean(),
+        PaymentLink.find({ status: { $in: ["FORWARD_PENDING", "SETTLING"] } }).limit(50).lean(),
+        PaymentRequest.find({ status: { $in: ["FORWARD_PENDING", "SETTLING"] } }).limit(50).lean(),
       ]);
       pendingLinks = links || [];
       pendingRequests = reqs || [];
@@ -2492,16 +2376,10 @@ export const dbService = {
 
     if (!isMongo) {
       pendingLinks = memoryStore.paylinks.filter(
-        (l) =>
-          (l.status === "FORWARD_PENDING" || l.status === "SETTLING") &&
-          (!l.nextForwardRetryAt || new Date(l.nextForwardRetryAt) <= now) &&
-          (l.forwardRetryCount || 0) < 8
+        (l) => l.status === "FORWARD_PENDING" || l.status === "SETTLING"
       );
       pendingRequests = memoryStore.requests.filter(
-        (r) =>
-          (r.status === "FORWARD_PENDING" || r.status === "SETTLING") &&
-          (!r.nextForwardRetryAt || new Date(r.nextForwardRetryAt) <= now) &&
-          (r.forwardRetryCount || 0) < 8
+        (r) => r.status === "FORWARD_PENDING" || r.status === "SETTLING"
       );
     }
 

@@ -406,7 +406,7 @@ export async function POST(req: NextRequest) {
     let broadcastTxid = "";
     try {
       console.log(`[pczt-finalize] Broadcasting V5 shielding transaction for ${itemType} ${entityId}...`);
-      const broadcastRes = await zalletClient.broadcastRawTransaction(rawTxHex);
+      const broadcastRes = await zalletClient.call<string>("sendrawtransaction", [rawTxHex]);
 
       if (broadcastRes && typeof broadcastRes === "string" && /^[0-9a-fA-F]{64}$/.test(broadcastRes.trim())) {
         broadcastTxid = broadcastRes.trim();

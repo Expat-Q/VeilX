@@ -70,14 +70,9 @@ export interface SwapOrder {
   depositAddress: string;
   targetZecAddress: string;
   estimatedMinutes: number;
-  status: "WAITING_DEPOSIT" | "DETECTED" | "CONVERTING" | "SETTLED" | "EXPIRED" | "REFUNDED";
+  status: "WAITING_DEPOSIT" | "DETECTED" | "CONVERTING" | "SETTLED" | "EXPIRED";
   settlementZecTxid?: string;
   depositTxHash?: string;
-  provider?: "near_intents_1click" | "simulation";
-  correlationId?: string;
-  quoteSignature?: string;
-  depositMemo?: string;
-  refundAddress?: string;
   createdAt: number;
   expiresAt: number;
 }

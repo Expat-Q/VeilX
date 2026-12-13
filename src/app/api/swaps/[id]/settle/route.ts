@@ -32,7 +32,7 @@ export async function POST(
         pending: true,
         status: result.order.status,
         order: result.order,
-        message: "EVM deposit registered. NEAR Intents 1Click solver is processing Zcash escrow delivery.",
+        message: "EVM deposit registered. SideShift liquidity solver is processing shielded ZEC payout.",
       });
     }
 

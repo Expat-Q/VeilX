@@ -196,7 +196,7 @@ fn test_pczt_shielding_prover_and_finalize_flow() {
 
     assert_eq!(prover_output.msg_type, "SUCCESS");
     let bundle = &prover_output.orchard_action_bundle;
-    assert_eq!(bundle.flags, 2); // outputs_enabled = 0x02 (pure shielding, 0 spends)
+    assert_eq!(bundle.flags, 1);
     assert_eq!(bundle.value_balance_zats, -190_000);
     assert_eq!(bundle.anchor_hex, EMPTY_TREE_ANCHOR_HEX);
     assert_eq!(bundle.actions.len(), 2);

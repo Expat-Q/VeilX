@@ -30,10 +30,6 @@ import { XLogo } from "@/components/ui/XLogo";
 import { formatUsd, formatZecValue, truncateAddress, getZcashExplorerUrl } from "@/lib/utils";
 import { useZecPrice } from "@/lib/price-service";
 import { prewarmProverInBackground } from "@/lib/pczt/pczt-client-prover";
-import {
-  proveShieldingInWorker,
-  proveEscrowPcztInWorker,
-} from "@/lib/pczt/worker-client";
 import { ZnsIdentityBanner } from "@/components/dashboard/ZnsIdentityBanner";
 import { DashboardHub } from "@/components/dashboard/DashboardSidebar";
 import { TipModal } from "@/components/modals/TipModal";
@@ -79,8 +75,6 @@ export function DashboardOverview({
   const [copiedPayLinkMap, setCopiedPayLinkMap] = useState<Record<string, boolean>>({});
   const [isActionLoadingMap, setIsActionLoadingMap] = useState<Record<string, boolean>>({});
   const [confirmDeclineId, setConfirmDeclineId] = useState<string | null>(null);
-  const [isClaimingAll, setIsClaimingAll] = useState(false);
-  const [claimAllProgress, setClaimAllProgress] = useState<string | null>(null);
 
   const [activity, setActivity] = useState<any[]>([]);
   const [isLoadingActivity, setIsLoadingActivity] = useState(true);
@@ -422,94 +416,24 @@ export function DashboardOverview({
   );
   const safeSentTotal = typeof totalSentZec === "number" && !isNaN(totalSentZec) ? totalSentZec : 0;
 
-  const handleTriggerClaim = async () => {
-    if (pendingTips.length === 0) return;
-
-    const allTipsOnly = pendingTips.every((t) => t.type === "received");
-    if (pendingTips.length > 1 && allTipsOnly && user?.znsName) {
-      setIsClaimingAll(true);
-      setClaimAllProgress("Resolving .zcash address...");
-      try {
-        const meRes = await fetch("/api/auth/me");
-        const meData = meRes.ok ? await meRes.json() : null;
-        const boundAddr =
-          meData?.user?.znsBoundAddress ||
-          meData?.user?.defaultShieldedAddress ||
-          pendingTips[0]?.recipientShieldedUa;
-
-        if (boundAddr && (boundAddr.startsWith("u1") || boundAddr.startsWith("utest1"))) {
-          let claimedCount = 0;
-          for (let i = 0; i < pendingTips.length; i++) {
-            const tipItem = pendingTips[i];
-            setClaimAllProgress(`Proving ${i + 1}/${pendingTips.length}...`);
-
-            const prepRes = await fetch("/api/escrow/pczt-prepare", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                tipId: tipItem.id,
-                destinationAddress: boundAddr,
-              }),
-            });
-            const prepData = await prepRes.json().catch(() => ({}));
-            if (!prepRes.ok || !prepData.success) continue;
-
-            let provedBundle: any = null;
-            try {
-              const proverOutput = await proveShieldingInWorker(prepData.pcztParams);
-              provedBundle = proverOutput.orchardActionBundle;
-            } catch {
-              const { result } = await proveEscrowPcztInWorker(prepData.pcztParams);
-              provedBundle = result;
-            }
-
-            setClaimAllProgress(`Broadcasting ${i + 1}/${pendingTips.length}...`);
-            const finalizeRes = await fetch("/api/escrow/pczt-finalize", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                tipId: tipItem.id,
-                destinationAddress: boundAddr,
-                proofBundle: provedBundle,
-                provedResult: provedBundle,
-                pcztParams: prepData.pcztParams,
-                expiryHeight: prepData.expiryHeight,
-                consensusBranchId: prepData.consensusBranchId,
-              }),
-            });
-            if (finalizeRes.ok) {
-              claimedCount++;
-            }
-          }
-
-          if (claimedCount > 0) {
-            await fetchLiveActivity();
-            return;
-          }
-        }
-      } catch {
-        // Fallback to single-item ClaimModal below
-      } finally {
-        setIsClaimingAll(false);
-        setClaimAllProgress(null);
-      }
+  const handleTriggerClaim = () => {
+    if (pendingTips.length > 0) {
+      const item = pendingTips[0];
+      onOpenClaim({
+        id: item.id,
+        slug: item.slug,
+        title: item.title,
+        type: item.type,
+        amountZec: item.amountZec,
+        memo: item.title || item.memo,
+        isAnonymous: item.isAnonymous || false,
+        recipientShieldedUa: item.recipientShieldedUa,
+        paidTxid: item.paidTxid,
+        forwardTxid: item.forwardTxid,
+        depositTxid: item.depositTxid || item.paidTxid,
+        payoutError: item.payoutError,
+      });
     }
-
-    const item = pendingTips[0];
-    onOpenClaim({
-      id: item.id,
-      slug: item.slug,
-      title: item.title,
-      type: item.type,
-      amountZec: item.amountZec,
-      memo: item.title || item.memo,
-      isAnonymous: item.isAnonymous || false,
-      recipientShieldedUa: item.recipientShieldedUa,
-      paidTxid: item.paidTxid,
-      forwardTxid: item.forwardTxid,
-      depositTxid: item.depositTxid || item.paidTxid,
-      payoutError: item.payoutError,
-    });
   };
 
   const filteredActivity = activity.filter((item) => {
@@ -728,17 +652,10 @@ export function DashboardOverview({
                 <button
                   type="button"
                   onClick={handleTriggerClaim}
-                  disabled={isClaimingAll}
-                  className="px-4 py-1.5 bg-[#DECFA8] hover:bg-[#EDE3CC] disabled:opacity-60 text-[#140C0E] font-semibold text-xs rounded-lg transition-all flex items-center gap-1.5 cursor-pointer shadow-sm"
+                  className="px-4 py-1.5 bg-[#DECFA8] hover:bg-[#EDE3CC] text-[#140C0E] font-semibold text-xs rounded-lg transition-all flex items-center gap-1.5 cursor-pointer shadow-sm"
                 >
                   <Shield className="w-3.5 h-3.5" />
-                  <span>
-                    {isClaimingAll
-                      ? claimAllProgress || "Claiming..."
-                      : pendingTips.length > 1
-                      ? `Claim All (${pendingTips.length})`
-                      : "Claim Balance"}
-                  </span>
+                  <span>{pendingTips.length > 1 ? `Claim All (${pendingTips.length})` : "Claim Balance"}</span>
                 </button>
               )}
             </div>

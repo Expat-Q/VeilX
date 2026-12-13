@@ -17,7 +17,6 @@
     "build:extension": "node extensions/nu7-wallet/scripts/package-extension.js"
   },
   "dependencies": {
-    "@defuse-protocol/one-click-sdk-typescript": "^0.1.26",
     "@noir-wallet/sdk": "^0.1.9",
     "clsx": "^2.1.1",
     "dotenv": "^16.4.5",

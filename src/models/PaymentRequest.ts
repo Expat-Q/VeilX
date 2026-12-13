@@ -18,8 +18,6 @@ export interface IPaymentRequest extends Document {
   forwardTxid?: string;
   forwardOpid?: string;
   forwardAttemptAt?: Date;
-  forwardRetryCount?: number;
-  nextForwardRetryAt?: Date;
   claimAttemptAt?: Date;
   payoutError?: string;
   paidAt?: Date;
@@ -49,8 +47,6 @@ const PaymentRequestSchema = new Schema<IPaymentRequest>(
     },
     forwardOpid: { type: String, index: true },
     forwardAttemptAt: { type: Date },
-    forwardRetryCount: { type: Number, default: 0 },
-    nextForwardRetryAt: { type: Date, index: true },
     claimAttemptAt: { type: Date },
     payoutError: { type: String },
     paidTxid: {

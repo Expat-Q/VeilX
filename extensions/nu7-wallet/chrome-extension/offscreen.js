@@ -7,34 +7,19 @@
 import init, { WebWallet } from "./webzjs_wallet.js";
 import initVeilX, * as veilxEngine from "./veilx_wallet.js";
 
-const TESTNET_GRPC_WEB_URLS = [
-  "https://tee.testnet.unsafe.zec.rocks",
-  "https://testnet.zec.rocks:443",
-];
-const MAINNET_GRPC_WEB_URLS = [
-  "https://tee.unsafe.zec.rocks",
-  "https://zec.rocks:443",
-];
-const TESTNET_GRPC_WEB_URL = TESTNET_GRPC_WEB_URLS[0];
-const MAINNET_GRPC_WEB_URL = MAINNET_GRPC_WEB_URLS[0];
-
-const DB_STORAGE_KEY_PREFIX = "veilx_shielded_db_v2";
-const ACC_ID_STORAGE_KEY_PREFIX = "veilx_shielded_account_id_v2";
-const TREE_STATE_KEY_PREFIX = "veilx_orchard_tree_state_v2";
-const SPENDABLE_NOTES_KEY_PREFIX = "veilx_spendable_notes_v2";
-const SENT_HISTORY_KEY_PREFIX = "veilx_sent_history_v2";
+const TESTNET_GRPC_WEB_URL = "https://tee.testnet.unsafe.zec.rocks";
+const MAINNET_GRPC_WEB_URL = "https://tee.unsafe.zec.rocks";
+const DB_STORAGE_KEY = "veilx_shielded_db_v1";
+const ACC_ID_STORAGE_KEY = "veilx_shielded_account_id_v1";
+const TREE_STATE_KEY = "veilx_orchard_tree_state_v1";
+const SPENDABLE_NOTES_KEY = "veilx_spendable_notes_v1";
+const SENT_HISTORY_KEY = "veilx_sent_history_v1";
 
 let wasmInitialized = false;
 let veilxInitialized = false;
 let activeWallet = null;
 let activeMnemonic = null;
-let activeNetwork = "testnet";
 let activeAccountId = 1;
-
-function netKey(prefix, network = activeNetwork) {
-  const norm = network === "mainnet" ? "mainnet" : "testnet";
-  return `${prefix}_${norm}`;
-}
 
 // Concurrency Mutex to prevent simultaneous SQLite writes/reads in Wasm
 let isOperating = false;
@@ -69,13 +54,13 @@ function openDatabase() {
   });
 }
 
-async function loadPersistedDbBytes(network = activeNetwork) {
+async function loadPersistedDbBytes() {
   try {
     const db = await openDatabase();
     return new Promise((resolve) => {
       const tx = db.transaction("wallet_data", "readonly");
       const store = tx.objectStore("wallet_data");
-      const req = store.get(netKey(DB_STORAGE_KEY_PREFIX, network));
+      const req = store.get(DB_STORAGE_KEY);
       req.onsuccess = () => resolve(req.result || null);
       req.onerror = () => resolve(null);
     });
@@ -85,13 +70,13 @@ async function loadPersistedDbBytes(network = activeNetwork) {
   }
 }
 
-async function persistDbBytes(bytes, network = activeNetwork) {
+async function persistDbBytes(bytes) {
   try {
     const db = await openDatabase();
     return new Promise((resolve, reject) => {
       const tx = db.transaction("wallet_data", "readwrite");
       const store = tx.objectStore("wallet_data");
-      const req = store.put(bytes, netKey(DB_STORAGE_KEY_PREFIX, network));
+      const req = store.put(bytes, DB_STORAGE_KEY);
       req.onsuccess = () => resolve();
       req.onerror = () => reject(req.error);
     });
@@ -100,13 +85,13 @@ async function persistDbBytes(bytes, network = activeNetwork) {
   }
 }
 
-async function loadPersistedAccountId(network = activeNetwork) {
+async function loadPersistedAccountId() {
   try {
     const db = await openDatabase();
     return new Promise((resolve) => {
       const tx = db.transaction("wallet_data", "readonly");
       const store = tx.objectStore("wallet_data");
-      const req = store.get(netKey(ACC_ID_STORAGE_KEY_PREFIX, network));
+      const req = store.get(ACC_ID_STORAGE_KEY);
       req.onsuccess = () => resolve(req.result || 1);
       req.onerror = () => resolve(1);
     });
@@ -115,27 +100,27 @@ async function loadPersistedAccountId(network = activeNetwork) {
   }
 }
 
-async function persistAccountId(id, network = activeNetwork) {
+async function persistAccountId(id) {
   try {
     const db = await openDatabase();
     return new Promise((resolve) => {
       const tx = db.transaction("wallet_data", "readwrite");
       const store = tx.objectStore("wallet_data");
-      const req = store.put(id, netKey(ACC_ID_STORAGE_KEY_PREFIX, network));
+      const req = store.put(id, ACC_ID_STORAGE_KEY);
       req.onsuccess = () => resolve();
       req.onerror = () => resolve();
     });
   } catch {}
 }
 
-async function clearPersistedDbBytes(network = activeNetwork) {
+async function clearPersistedDbBytes() {
   try {
     const db = await openDatabase();
     return new Promise((resolve) => {
       const tx = db.transaction("wallet_data", "readwrite");
       const store = tx.objectStore("wallet_data");
-      store.delete(netKey(DB_STORAGE_KEY_PREFIX, network));
-      store.delete(netKey(ACC_ID_STORAGE_KEY_PREFIX, network));
+      store.delete(DB_STORAGE_KEY);
+      store.delete(ACC_ID_STORAGE_KEY);
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
     });
@@ -163,7 +148,7 @@ async function ensureVeilxReady() {
 
   // Restore persisted Orchard tree state on first init
   try {
-    const savedTreeState = await loadPersistedValue(netKey(TREE_STATE_KEY_PREFIX, activeNetwork));
+    const savedTreeState = await loadPersistedValue(TREE_STATE_KEY);
     if (savedTreeState) {
       veilxEngine.tree_import_state(savedTreeState);
       console.log("[VeilX Offscreen] ✓ Restored persisted Orchard tree state");
@@ -205,31 +190,31 @@ async function persistValue(key, value) {
 }
 
 // Persist the current Orchard tree state to IndexedDB
-async function persistTreeState(network = activeNetwork) {
+async function persistTreeState() {
   try {
     const state = veilxEngine.tree_export_state();
-    await persistValue(netKey(TREE_STATE_KEY_PREFIX, network), state);
+    await persistValue(TREE_STATE_KEY, state);
   } catch (err) {
     console.warn("[VeilX Offscreen] Tree state persist warning:", err?.message || err);
   }
 }
 
 // Load and save spendable notes from IndexedDB
-async function loadSpendableNotes(network = activeNetwork) {
-  return (await loadPersistedValue(netKey(SPENDABLE_NOTES_KEY_PREFIX, network))) || [];
+async function loadSpendableNotes() {
+  return (await loadPersistedValue(SPENDABLE_NOTES_KEY)) || [];
 }
 
-async function persistSpendableNotes(notes, network = activeNetwork) {
-  await persistValue(netKey(SPENDABLE_NOTES_KEY_PREFIX, network), notes);
+async function persistSpendableNotes(notes) {
+  await persistValue(SPENDABLE_NOTES_KEY, notes);
 }
 
 // Load and save sent transaction history from IndexedDB
-async function loadSentHistory(network = activeNetwork) {
-  return (await loadPersistedValue(netKey(SENT_HISTORY_KEY_PREFIX, network))) || [];
+async function loadSentHistory() {
+  return (await loadPersistedValue(SENT_HISTORY_KEY)) || [];
 }
 
-async function persistSentHistory(history, network = activeNetwork) {
-  await persistValue(netKey(SENT_HISTORY_KEY_PREFIX, network), history);
+async function persistSentHistory(history) {
+  await persistValue(SENT_HISTORY_KEY, history);
 }
 
 // Trial-decrypt and track Orchard actions from a sync response
@@ -529,17 +514,15 @@ async function syncShieldedNative(payload) {
     try {
       await ensureVeilxReady();
       const { mnemonic, birthdayHeight, forceRecreate, network = "testnet" } = payload;
-      const normNet = network === "mainnet" ? "mainnet" : "testnet";
-      activeNetwork = normNet;
-      const grpcEndpoint = normNet === "mainnet" ? MAINNET_GRPC_WEB_URL : TESTNET_GRPC_WEB_URL;
+      const grpcEndpoint = network === "mainnet" ? MAINNET_GRPC_WEB_URL : TESTNET_GRPC_WEB_URL;
 
       const candidateFvks = [];
       try {
-        const a0 = veilxEngine.derive_orchard_account(mnemonic, 0, normNet);
+        const a0 = veilxEngine.derive_orchard_account(mnemonic, 0, network);
         if (a0?.fvk_hex) candidateFvks.push(a0.fvk_hex);
       } catch {}
       try {
-        const a1 = veilxEngine.derive_orchard_account(mnemonic, 1, normNet);
+        const a1 = veilxEngine.derive_orchard_account(mnemonic, 1, network);
         if (a1?.fvk_hex && !candidateFvks.includes(a1.fvk_hex)) candidateFvks.push(a1.fvk_hex);
       } catch {}
       try {
@@ -551,10 +534,10 @@ async function syncShieldedNative(payload) {
       }
       console.log(`[VeilX Offscreen] Loaded ${candidateFvks.length} candidate Orchard Viewing Keys for note discovery.`);
 
-      const lastScannedKey = `LAST_SCANNED_HEIGHT_${normNet}`;
+      const lastScannedKey = `LAST_SCANNED_HEIGHT_${network}`;
       if (forceRecreate) {
         await persistValue(lastScannedKey, null);
-        await persistSpendableNotes([], normNet);
+        await persistSpendableNotes([]);
       }
 
       // 1. Fetch live tip height directly from lightwalletd
@@ -563,20 +546,22 @@ async function syncShieldedNative(payload) {
         throw new Error("Unable to retrieve latest block height from lightwalletd.");
       }
 
-      let lastScanned = forceRecreate ? null : await loadPersistedValue(lastScannedKey);
+      let lastScanned = await loadPersistedValue(lastScannedKey);
       let startHeight;
-      if (lastScanned && Number(lastScanned) > 0) {
-        // Resume incrementally from last scanned block (do NOT reset back to birthdayHeight on every sync)
+      if (birthdayHeight && Number(birthdayHeight) > 0 && (!lastScanned || Number(birthdayHeight) < Number(lastScanned))) {
+        startHeight = Number(birthdayHeight);
+        const existingNotes = await loadSpendableNotes();
+        const filtered = existingNotes.filter((n) => n.block_height < startHeight);
+        await persistSpendableNotes(filtered);
+      } else if (lastScanned && Number(lastScanned) > 0) {
         startHeight = Number(lastScanned) + 1;
       } else if (birthdayHeight && Number(birthdayHeight) > 0) {
-        // Cap stale initial scan window to recent 3,000 blocks so MV3 sync completes quickly
-        const requestedBirthday = Number(birthdayHeight);
-        startHeight = tipHeight - requestedBirthday > 3000 ? Math.max(0, tipHeight - 3000) : requestedBirthday;
+        startHeight = Number(birthdayHeight);
       } else {
-        startHeight = Math.max(0, tipHeight - 500);
+        startHeight = Math.max(0, tipHeight - 150);
       }
 
-      console.log(`[VeilX Offscreen] Shielded sync: Scanning blocks ${startHeight} -> ${tipHeight} (${normNet})...`);
+      console.log(`[VeilX Offscreen] Shielded sync: Scanning blocks ${startHeight} -> ${tipHeight} (${network})...`);
 
       if (startHeight > tipHeight) {
         // Already fully up to date
@@ -615,7 +600,7 @@ async function syncShieldedNative(payload) {
         tipHeight,
       }).catch(() => {});
 
-      const chunkSize = 400;
+      const chunkSize = 150;
       const totalBlocks = Math.max(1, tipHeight - startHeight);
 
       for (let chunkStart = startHeight; chunkStart <= tipHeight; chunkStart += chunkSize) {
@@ -728,12 +713,9 @@ async function syncShieldedNative(payload) {
 async function getOrInitWallet(rawMnemonic, birthdayHeight = null, forceRecreate = false, network = "testnet") {
   await ensureWasmReady();
   const mnemonic = (rawMnemonic || "").trim().toLowerCase().replace(/\s+/g, " ");
-  const normNet = network === "mainnet" ? "mainnet" : "testnet";
-  const networkChanged = activeNetwork !== normNet;
-  activeNetwork = normNet;
 
   if (forceRecreate) {
-    await clearPersistedDbBytes(normNet);
+    await clearPersistedDbBytes();
     if (activeWallet) {
       try {
         activeWallet.free();
@@ -742,7 +724,7 @@ async function getOrInitWallet(rawMnemonic, birthdayHeight = null, forceRecreate
     }
   }
 
-  if (!forceRecreate && !networkChanged && activeWallet && activeMnemonic === mnemonic) {
+  if (!forceRecreate && activeWallet && activeMnemonic === mnemonic) {
     return activeWallet;
   }
 
@@ -753,11 +735,11 @@ async function getOrInitWallet(rawMnemonic, birthdayHeight = null, forceRecreate
     activeWallet = null;
   }
 
-  let savedDbBytes = forceRecreate ? null : await loadPersistedDbBytes(normNet);
-  activeAccountId = forceRecreate ? 1 : await loadPersistedAccountId(normNet);
+  let savedDbBytes = forceRecreate ? null : await loadPersistedDbBytes();
+  activeAccountId = forceRecreate ? 1 : await loadPersistedAccountId();
 
-  const netParam = normNet === "mainnet" ? "main" : "test";
-  const grpcUrl = normNet === "mainnet" ? MAINNET_GRPC_WEB_URL : TESTNET_GRPC_WEB_URL;
+  const netParam = network === "mainnet" ? "main" : "test";
+  const grpcUrl = network === "mainnet" ? MAINNET_GRPC_WEB_URL : TESTNET_GRPC_WEB_URL;
 
   console.log(
     `[VeilX Offscreen] Spawning WebWallet (${network}: ${grpcUrl}, cached DB: ${

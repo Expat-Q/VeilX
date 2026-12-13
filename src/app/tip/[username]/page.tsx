@@ -176,7 +176,6 @@ export default function DirectTipPage() {
             zecAmount: parseFloat(effectiveZec),
             targetZecAddress: generatedAddr,
             tipId: tipId,
-            refundEvmAddress: walletAddress || undefined,
           }),
         });
         const swapData = await swapRes.json();
@@ -378,24 +377,18 @@ export default function DirectTipPage() {
 
                 <button
                   type="button"
-                  onClick={() => setPayMethod("cross_chain")}
-                  className={`py-2.5 px-3 rounded-xl text-xs font-semibold transition-all flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer ${
-                    payMethod === "cross_chain"
-                      ? "bg-brown-900 text-white shadow-subtle"
-                      : "text-brown-700 hover:bg-butter-100"
-                  }`}
+                  disabled
+                  className="py-2.5 px-3 rounded-xl text-xs font-semibold transition-all flex items-center justify-center gap-1.5 whitespace-nowrap opacity-65 cursor-not-allowed text-brown-500 bg-butter-50 border border-dashed border-butter-300"
                 >
                   <ArrowRightLeft className="w-3.5 h-3.5 shrink-0" />
                   <span>Cross-Chain</span>
-                  <span className="text-[10px] bg-emerald-100 text-emerald-800 font-semibold px-2 py-0.5 rounded-full border border-emerald-300 shrink-0">
-                    NEAR 1Click
+                  <span className="text-[10px] bg-amber-100 text-amber-800 font-semibold px-2 py-0.5 rounded-full border border-amber-300 shrink-0">
+                    Coming Soon
                   </span>
                 </button>
               </div>
               <p className="text-[11px] text-brown-500">
-                {payMethod === "cross_chain"
-                  ? "Pay with USDC, USDT, or ETH via NEAR Intents 1Click; settles into isolated Zcash escrow."
-                  : "Pay directly with Shielded ZEC or switch to Cross-Chain for Base, Arbitrum, or Ethereum."}
+                Cross-chain tipping via NEAR Confidential Intents is coming soon.
               </p>
             </div>
 
