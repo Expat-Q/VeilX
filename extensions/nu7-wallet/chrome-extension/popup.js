@@ -163,22 +163,22 @@ document.addEventListener("DOMContentLoaded", async () => {
     testnet: {
       name: "testnet",
       ticker: "TAZ",
-      consensusBranchId: 0x37a5165b,
-      consensusBranchHex: "0x37A5165B",
-      upgrade: "NU6.3 / Ironwood (NU7 Active)",
-      activationHeight: 3428143,
+      consensusBranchId: 0x77190ad9,
+      consensusBranchHex: "0x77190AD9",
+      upgrade: "NU7 Testnet",
+      activationHeight: 4465026,
       p2pkhPrefix: new Uint8Array([0x1d, 0x25]), // tm...
       explorerBaseUrl: "https://zexplorer.app/api/v1/testnet",
       explorerWebUrl: "https://zexplorer.app/testnet",
-      defaultBirthday: 4515200,
+      defaultBirthday: 4740000,
     },
     mainnet: {
       name: "mainnet",
       ticker: "ZEC",
-      consensusBranchId: 0xc2d6d0b4,
-      consensusBranchHex: "0xC2D6D0B4",
-      upgrade: "NU5 / Orchard",
-      activationHeight: 1687104,
+      consensusBranchId: 0x77190ad9,
+      consensusBranchHex: "0x77190AD9",
+      upgrade: "NU7 / Orchard",
+      activationHeight: 3522000,
       p2pkhPrefix: new Uint8Array([0x1c, 0xb8]), // t1...
       explorerBaseUrl: "https://zexplorer.app/api/v1/mainnet",
       explorerWebUrl: "https://zexplorer.app/mainnet",
@@ -202,36 +202,42 @@ document.addEventListener("DOMContentLoaded", async () => {
   }
 
   async function fetchCurrentChainTip(netCfg) {
-    // 1. Direct gRPC-Web query to live Caddy proxy endpoint
-    try {
-      const grpcEndpoint = netCfg.name === "mainnet" ? "https://tee.unsafe.zec.rocks" : "https://tee.testnet.unsafe.zec.rocks";
-      const res = await safeFetch(grpcEndpoint + "/cash.z.wallet.sdk.rpc.CompactTxStreamer/GetLatestBlock", {
-        method: "POST",
-        headers: {
-          "content-type": "application/grpc-web+proto",
-          "x-grpc-web": "1",
-        },
-        body: new Uint8Array([0, 0, 0, 0, 0]),
-      }, 3500);
-      if (res.ok) {
-        const buf = await res.arrayBuffer();
-        const u8 = new Uint8Array(buf);
-        for (let i = 5; i < u8.length - 4; i++) {
-          if (u8[i] === 0x08) {
-            let height = 0;
-            let shift = 0;
-            let j = i + 1;
-            while (j < u8.length) {
-              const b = u8[j++];
-              height |= (b & 0x7f) << shift;
-              if ((b & 0x80) === 0) break;
-              shift += 7;
+    // 1. Direct gRPC-Web query with multi-endpoint failover
+    const grpcEndpoints =
+      netCfg.name === "mainnet"
+        ? ["https://tee.unsafe.zec.rocks", "https://zec.rocks:443"]
+        : ["https://tee.testnet.unsafe.zec.rocks", "https://testnet.zec.rocks:443"];
+
+    for (const grpcEndpoint of grpcEndpoints) {
+      try {
+        const res = await safeFetch(grpcEndpoint + "/cash.z.wallet.sdk.rpc.CompactTxStreamer/GetLatestBlock", {
+          method: "POST",
+          headers: {
+            "content-type": "application/grpc-web+proto",
+            "x-grpc-web": "1",
+          },
+          body: new Uint8Array([0, 0, 0, 0, 0]),
+        }, 3500);
+        if (res.ok) {
+          const buf = await res.arrayBuffer();
+          const u8 = new Uint8Array(buf);
+          for (let i = 5; i < u8.length - 4; i++) {
+            if (u8[i] === 0x08) {
+              let height = 0;
+              let shift = 0;
+              let j = i + 1;
+              while (j < u8.length) {
+                const b = u8[j++];
+                height |= (b & 0x7f) << shift;
+                if ((b & 0x80) === 0) break;
+                shift += 7;
+              }
+              if (height > 0) return height;
             }
-            if (height > 0) return height;
           }
         }
-      }
-    } catch {}
+      } catch {}
+    }
 
     // 2. Secondary fallback to public explorer API
     try {
@@ -1029,7 +1035,43 @@ document.addEventListener("DOMContentLoaded", async () => {
         } catch {}
       }
 
-      // 2. Query public live Zcash Indexer (zexplorer.app)
+      // 2. Query live gRPC-Web lightwalletd for transparent balance (zexplorer.app can lag behind tip)
+      if (!synced && currentVault.account.address) {
+        try {
+          const tmAddr = currentVault.account.address;
+          const grpcUrl = netCfg.name === "mainnet" ? "https://tee.unsafe.zec.rocks" : "https://tee.testnet.unsafe.zec.rocks";
+          const enc = new TextEncoder().encode(tmAddr);
+          const payload = new Uint8Array([0x0a, enc.length, ...enc]);
+          const body = new Uint8Array([0, 0, 0, 0, payload.length, ...payload]);
+          const res = await safeFetch(grpcUrl + "/cash.z.wallet.sdk.rpc.CompactTxStreamer/GetTaddressBalance", {
+            method: "POST",
+            headers: { "content-type": "application/grpc-web+proto", "x-grpc-web": "1" },
+            body,
+          }, 4000);
+          if (res.ok) {
+            const u8 = new Uint8Array(await res.arrayBuffer());
+            let balZats = 0n;
+            if (u8.length >= 5) {
+              const msgLen = (u8[1] << 24) | (u8[2] << 16) | (u8[3] << 8) | u8[4];
+              if (msgLen > 0 && u8[5] === 0x08) {
+                let shift = 0n;
+                for (let j = 6; j < 5 + msgLen; j++) {
+                  balZats |= BigInt(u8[j] & 0x7f) << shift;
+                  if ((u8[j] & 0x80) === 0) break;
+                  shift += 7n;
+                }
+              }
+            }
+            const transTotal = Number(balZats) / 1e8;
+            updateTotalBalances(transTotal);
+            synced = true;
+          }
+        } catch (err) {
+          console.warn("gRPC-Web transparent balance notice:", err);
+        }
+      }
+
+      // 3. Secondary fallback: public Zcash Indexer (zexplorer.app)
       if (!synced) {
         try {
           const tmAddr = currentVault.account.address;
@@ -1389,8 +1431,9 @@ document.addEventListener("DOMContentLoaded", async () => {
     btnFinishSetup.disabled = true;
     btnFinishSetup.textContent = "Initializing Unified Account...";
 
+    const activeNet = getActiveNetwork().name;
     const seed = core.mnemonicToSeed(pendingMnemonic);
-    let account = core.deriveAccountFromSeed(seed, 0, "testnet");
+    let account = core.deriveAccountFromSeed(seed, 0, activeNet);
     let accountId = 1;
     let birthdayHeight = pendingBirthdayHeight;
     if (!birthdayHeight) {
@@ -1401,13 +1444,13 @@ document.addEventListener("DOMContentLoaded", async () => {
     try {
       const res = await new Promise((resolve) => {
         chrome.runtime.sendMessage(
-          { type: "VEILX_INIT_ACCOUNT", mnemonic: pendingMnemonic, birthdayHeight, forceRecreate: true },
+          { type: "VEILX_INIT_ACCOUNT", mnemonic: pendingMnemonic, birthdayHeight, forceRecreate: true, network: activeNet },
           resolve
         );
       });
       if (res && res.result && res.result.unifiedAddress) {
         const ua = res.result.unifiedAddress;
-        const extracted = core.extractAddressesFromUnifiedAddress(ua, "testnet");
+        const extracted = core.extractAddressesFromUnifiedAddress(ua, activeNet);
         accountId = res.result.accountId || 1;
         account = {
           ...account,
@@ -1425,8 +1468,8 @@ document.addEventListener("DOMContentLoaded", async () => {
       mnemonic: pendingMnemonic,
       accountId,
       account,
-      network: "testnet",
-      rpcUrl: "http://127.0.0.1:18232",
+      network: activeNet,
+      rpcUrl: "",
       createdAt: new Date().toISOString(),
       birthdayHeight,
     };
@@ -1476,8 +1519,10 @@ document.addEventListener("DOMContentLoaded", async () => {
     btnConfirmImport.disabled = true;
     btnConfirmImport.textContent = "Importing & Deriving Unified Account...";
 
+    const activeNet = getActiveNetwork().name;
     const seed = core.mnemonicToSeed(rawMnemonic);
-    let account = core.deriveAccountFromSeed(seed, 0, "testnet");
+    let account = core.deriveAccountFromSeed(seed, 0, activeNet);
+    let accountId = 1;
     const inputBirthdayVal = (document.getElementById("importBirthdayInput")?.value || "").trim();
     let parsedBirthday = parseInt(inputBirthdayVal, 10);
     let birthdayHeight = (!isNaN(parsedBirthday) && parsedBirthday > 0) ? parsedBirthday : null;
@@ -1508,13 +1553,13 @@ document.addEventListener("DOMContentLoaded", async () => {
     try {
       const res = await new Promise((resolve) => {
         chrome.runtime.sendMessage(
-          { type: "VEILX_INIT_ACCOUNT", mnemonic: rawMnemonic, birthdayHeight, forceRecreate: true },
+          { type: "VEILX_INIT_ACCOUNT", mnemonic: rawMnemonic, birthdayHeight, forceRecreate: true, network: activeNet },
           resolve
         );
       });
       if (res && res.result && res.result.unifiedAddress) {
         const ua = res.result.unifiedAddress;
-        const extracted = core.extractAddressesFromUnifiedAddress(ua, "testnet");
+        const extracted = core.extractAddressesFromUnifiedAddress(ua, activeNet);
         accountId = res.result.accountId || 1;
         account = {
           ...account,
@@ -1532,8 +1577,8 @@ document.addEventListener("DOMContentLoaded", async () => {
       mnemonic: rawMnemonic,
       accountId,
       account,
-      network: "testnet",
-      rpcUrl: "http://127.0.0.1:18232",
+      network: activeNet,
+      rpcUrl: "",
       createdAt: new Date().toISOString(),
       birthdayHeight,
     };
@@ -1583,7 +1628,7 @@ document.addEventListener("DOMContentLoaded", async () => {
         btnExportUfvk.textContent = "Deriving UFVK...";
         const wasm = await getVeilxWasm();
         if (!wasm) throw new Error("VeilX Wasm engine not available");
-        const ufvkString = wasm.export_unified_full_viewing_key(currentVault.mnemonic, 0, "testnet");
+        const ufvkString = wasm.export_unified_full_viewing_key(currentVault.mnemonic, 0, getActiveNetwork().name);
         ufvkTextBox.textContent = ufvkString;
         ufvkDisplayBox.style.display = "block";
         btnExportUfvk.style.display = "none";

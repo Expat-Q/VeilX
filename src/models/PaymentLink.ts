@@ -18,6 +18,8 @@ export interface IPaymentLink extends Document {
   forwardTxid?: string;
   forwardOpid?: string;
   forwardAttemptAt?: Date;
+  forwardRetryCount?: number;
+  nextForwardRetryAt?: Date;
   claimAttemptAt?: Date;
   payoutError?: string;
   createdAt: Date;
@@ -44,6 +46,8 @@ const PaymentLinkSchema = new Schema<IPaymentLink>(
     paidAt: { type: Date },
     forwardOpid: { type: String, index: true },
     forwardAttemptAt: { type: Date },
+    forwardRetryCount: { type: Number, default: 0 },
+    nextForwardRetryAt: { type: Date, index: true },
     claimAttemptAt: { type: Date },
     payoutError: { type: String },
     paidTxid: {

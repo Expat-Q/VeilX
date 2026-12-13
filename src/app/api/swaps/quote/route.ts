@@ -15,7 +15,7 @@ export async function POST(req: NextRequest) {
     }
 
     const body = await req.json().catch(() => ({}));
-    const { fromTokenId, zecAmount, targetZecAddress, tipId } = body;
+    const { fromTokenId, zecAmount, targetZecAddress, tipId, refundEvmAddress } = body;
 
     if (!fromTokenId || !zecAmount || !targetZecAddress) {
       return NextResponse.json(
@@ -41,6 +41,7 @@ export async function POST(req: NextRequest) {
       targetZecAddress,
       tipId: tipId || undefined,
       zecPriceUsd: serverZecPrice,
+      refundEvmAddress: typeof refundEvmAddress === "string" ? refundEvmAddress.trim() : undefined,
     });
 
     return NextResponse.json({

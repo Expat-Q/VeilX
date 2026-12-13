@@ -19,10 +19,13 @@ import {
   Shield,
   ArrowDownLeft,
   ArrowUpRight,
+  ArrowRightLeft,
 } from "lucide-react";
 import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
+import { EvmAssetDropdown } from "@/components/ui/EvmAssetDropdown";
+import { connectInjectedWallet } from "@/lib/evm-wallet";
 import { connectBrowserWallet, isMobileDevice } from "@/lib/wallet";
 import { truncateAddress, getZcashExplorerUrl } from "@/lib/utils";
 import { useZecPrice } from "@/lib/price-service";
@@ -116,6 +119,9 @@ export function ClaimModal({
   onClaimNext,
 }: ClaimModalProps) {
   const [recipientAddress, setRecipientAddress] = useState("");
+  const [payoutMode, setPayoutMode] = useState<"zec" | "evm">("zec");
+  const [evmTokenId, setEvmTokenId] = useState<string>("usdc-base");
+  const [recipientEvmAddress, setRecipientEvmAddress] = useState<string>("");
   const [claimState, setClaimState] = useState<ClaimModalState>("IDLE");
   const [isAutoFilling, setIsAutoFilling] = useState(false);
   const [isMobile, setIsMobile] = useState(false);
@@ -210,12 +216,15 @@ export function ClaimModal({
     (tip as any)?.txid ||
     null;
 
+  const activeZcashNetwork = process.env.NEXT_PUBLIC_ZCASH_NETWORK === "testnet" ? "testnet" : "mainnet";
   const addressValidation = recipientAddress.trim()
-    ? validateZcashAddressFull(recipientAddress.trim(), "mainnet")
+    ? validateZcashAddressFull(recipientAddress.trim(), activeZcashNetwork)
     : null;
 
   const handleResetState = () => {
     setRecipientAddress(tip?.recipientShieldedUa || "");
+    setPayoutMode("zec");
+    setRecipientEvmAddress("");
     setClaimState("IDLE");
     setProverPercent(0);
     setProverStage("");
@@ -278,23 +287,39 @@ export function ClaimModal({
     }
   };
 
-  const handleClaim = async () => {
-    if (!recipientAddress.trim() || !tip) return;
+  const isDirectTipClaim = Boolean(tip && !tip.slug && tip.type !== "request" && !tip.id?.startsWith("req_"));
+  const isEvmPayout = isDirectTipClaim && payoutMode === "evm";
+  const isValidEvmAddress = /^0x[a-fA-F0-9]{40}$/.test(recipientEvmAddress.trim());
 
-    if (addressValidation?.isNetworkMismatch) {
-      setInlineNotice("Network Mismatch: You cannot withdraw mainnet funds to a testnet address.");
-      return;
-    }
-    if (addressValidation && !addressValidation.isValid) {
-      setInlineNotice(addressValidation.error || "Please enter a valid Zcash address.");
-      return;
+  const handleClaim = async () => {
+    if (!tip) return;
+    if (isEvmPayout) {
+      if (!isValidEvmAddress) {
+        setInlineNotice("Please enter a valid 0x... EVM recipient address.");
+        return;
+      }
+    } else {
+      if (!recipientAddress.trim()) return;
+
+      if (addressValidation?.isNetworkMismatch) {
+        setInlineNotice("Network Mismatch: You cannot withdraw mainnet funds to a testnet address.");
+        return;
+      }
+      if (addressValidation && !addressValidation.isValid) {
+        setInlineNotice(addressValidation.error || "Please enter a valid Zcash address.");
+        return;
+      }
     }
 
     setInlineNotice(null);
     setClaimState("PREPARING");
     setProverPercent(10);
     setProverStage("PREPARING");
-    setProverMessage("Verifying escrow note and setting up Zcash transaction...");
+    setProverMessage(
+      isEvmPayout
+        ? "Requesting NEAR Intents 1Click quote and sweeping ZEC escrow..."
+        : "Verifying escrow note and setting up Zcash transaction..."
+    );
 
     const itemPayload: any = {};
     if (tip.slug) {
@@ -306,10 +331,96 @@ export function ClaimModal({
     }
 
     try {
-      // 1. Direct Instant Escrow Disbursement (Sub-second settlement)
+      // 1. Primary Path for Shielded (u1...) Payouts: Client-Side Browser PCZT Proving
+      // Offloads 100% of Halo 2 zero-knowledge proving to the user's browser WebWorker,
+      // keeping the server lightweight (only UTXO preparation, secp256k1 signing & broadcast).
+      if (!isEvmPayout && addressValidation?.type === "unified") {
+        setClaimState("PREPARING");
+        setProverPercent(15);
+        setProverMessage("Preparing zero-knowledge escrow transaction...");
+
+        const prepRes = await fetch("/api/escrow/pczt-prepare", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            ...itemPayload,
+            destinationAddress: recipientAddress.trim(),
+          }),
+        });
+
+        const prepData = await prepRes.json().catch(() => ({}));
+        if (!prepRes.ok || !prepData.success) {
+          throw new Error(prepData.error || "Failed to prepare shielded PCZT transaction.");
+        }
+
+        setClaimState("PROVING");
+        setProverStage("PROVING");
+        setProverPercent(25);
+        setProverMessage("Generating zero-knowledge proof in your browser...");
+
+        let provedBundle: any = null;
+        try {
+          const proverOutput = await proveShieldingInWorker(
+            prepData.pcztParams,
+            (progress: ProverWorkerProgressOutput) => {
+              setProverStage(progress.stage);
+              setProverPercent(progress.percent);
+              setProverMessage(progress.message);
+            }
+          );
+          provedBundle = proverOutput.orchardActionBundle;
+        } catch (workerErr) {
+          console.warn("[ClaimModal] Worker proveShielding fallback:", workerErr);
+          const { result } = await proveEscrowPcztInWorker(
+            prepData.pcztParams,
+            (progress: any) => {
+              setProverStage(progress.stage);
+              setProverPercent(progress.percent);
+              setProverMessage(progress.message);
+            }
+          );
+          provedBundle = result;
+        }
+
+        setClaimState("FINALIZING");
+        setProverStage("FINALIZING");
+        setProverPercent(95);
+        setProverMessage("Signing and broadcasting shielded transaction to Zcash...");
+
+        const finalizeRes = await fetch("/api/escrow/pczt-finalize", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            ...itemPayload,
+            destinationAddress: recipientAddress.trim(),
+            proofBundle: provedBundle,
+            provedResult: provedBundle,
+            pcztParams: prepData.pcztParams,
+            expiryHeight: prepData.expiryHeight,
+            consensusBranchId: prepData.consensusBranchId,
+          }),
+        });
+
+        const finalizeData = await finalizeRes.json().catch(() => ({}));
+        if (finalizeRes.ok && finalizeData.success) {
+          setOutflowTxid(finalizeData.txid || finalizeData.claimTxid || "Broadcasted");
+          setClaimState("SUCCESS");
+          if (onClaimSuccess) onClaimSuccess(tip.id);
+          return;
+        }
+
+        throw new Error(finalizeData.error || "Failed to finalize shielded transaction.");
+      }
+
+      // 2. Transparent (t1...) or Cross-Chain EVM (0x... via NEAR 1Click) Payouts
+      // Transparent sweeps use lightweight secp256k1 signatures with zero Halo 2 proving.
       setClaimState("PREPARING");
       setProverPercent(35);
-      setProverMessage("Signing and broadcasting escrow payout transaction...");
+      setProverMessage(
+        isEvmPayout
+          ? "Broadcasting ZEC leg to NEAR Intents 1Click deposit address..."
+          : "Signing and broadcasting transparent escrow payout transaction..."
+      );
 
       let res: Response;
       if (tip.slug) {
@@ -323,6 +434,16 @@ export function ClaimModal({
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ recipientAddress: recipientAddress.trim() }),
+        });
+      } else if (isEvmPayout) {
+        res = await fetch(`/api/tips/${tip.id}/claim`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            payoutMode: "evm",
+            evmTokenId,
+            recipientEvmAddress: recipientEvmAddress.trim(),
+          }),
         });
       } else {
         res = await fetch(`/api/tips/${tip.id}/claim`, {
@@ -352,81 +473,6 @@ export function ClaimModal({
         return;
       }
 
-      // 2. Shielded PCZT Client Prover Fallback (if direct settlement requires client-side proof)
-      if (addressValidation?.type === "unified") {
-        setProverPercent(15);
-        setProverMessage("Preparing zero-knowledge escrow transaction...");
-
-        const prepRes = await fetch("/api/escrow/pczt-prepare", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            ...itemPayload,
-            destinationAddress: recipientAddress.trim(),
-          }),
-        });
-
-        const prepData = await prepRes.json().catch(() => ({}));
-        if (prepRes.ok && prepData.success) {
-          setClaimState("PROVING");
-          setProverStage("PROVING");
-          setProverPercent(25);
-          setProverMessage("Generating zero-knowledge proof...");
-
-          let provedBundle: any = null;
-          try {
-            const proverOutput = await proveShieldingInWorker(
-              prepData.pcztParams,
-              (progress: ProverWorkerProgressOutput) => {
-                setProverStage(progress.stage);
-                setProverPercent(progress.percent);
-                setProverMessage(progress.message);
-              }
-            );
-            provedBundle = proverOutput.orchardActionBundle;
-          } catch (workerErr) {
-            console.warn("[ClaimModal] Worker proveShielding fallback:", workerErr);
-            const { result } = await proveEscrowPcztInWorker(
-              prepData.pcztParams,
-              (progress: any) => {
-                setProverStage(progress.stage);
-                setProverPercent(progress.percent);
-                setProverMessage(progress.message);
-              }
-            );
-            provedBundle = result;
-          }
-
-          setClaimState("FINALIZING");
-          setProverStage("FINALIZING");
-          setProverPercent(95);
-          setProverMessage("Submitting shielded transaction to Zcash consensus nodes...");
-
-          const finalizeRes = await fetch("/api/escrow/pczt-finalize", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              ...itemPayload,
-              destinationAddress: recipientAddress.trim(),
-              proofBundle: provedBundle,
-              provedResult: provedBundle,
-              pcztParams: prepData.pcztParams,
-              expiryHeight: prepData.expiryHeight,
-              consensusBranchId: prepData.consensusBranchId,
-            }),
-          });
-
-          const finalizeData = await finalizeRes.json().catch(() => ({}));
-          if (finalizeRes.ok && finalizeData.success) {
-            setOutflowTxid(finalizeData.txid || finalizeData.claimTxid || "Broadcasted");
-            setClaimState("SUCCESS");
-            if (onClaimSuccess) onClaimSuccess(tip.id);
-            return;
-          }
-        }
-      }
-
-      // If both fast path and PCZT failed, handle error
       throw new Error(data.error || "Failed to process tip claim. Please check your recipient address and retry.");
     } catch (err: any) {
       console.warn("[ClaimModal] Claim error:", err);
@@ -583,12 +629,117 @@ export function ClaimModal({
               </div>
             )}
 
-            {/* Address Field */}
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between">
-                <label className="text-xs font-semibold text-brown-900">
-                  Payout Address (t1... or u1...)
+            {/* Payout Asset Selector (Tips support ZEC Private or Cross-Chain EVM via NEAR 1Click) */}
+            {isDirectTipClaim && (
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-brown-900 block">
+                  Claim Destination
                 </label>
+                <div className="grid grid-cols-2 gap-2 p-1 bg-butter-50 border border-butter-200 rounded-2xl">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPayoutMode("zec");
+                      setInlineNotice(null);
+                    }}
+                    className={`py-2 px-3 rounded-xl text-xs font-semibold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                      payoutMode === "zec"
+                        ? "bg-brown-900 text-white shadow-subtle"
+                        : "text-brown-700 hover:bg-butter-100"
+                    }`}
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                    <span>Shielded ZEC</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPayoutMode("evm");
+                      setInlineNotice(null);
+                    }}
+                    className={`py-2 px-3 rounded-xl text-xs font-semibold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                      payoutMode === "evm"
+                        ? "bg-brown-900 text-white shadow-subtle"
+                        : "text-brown-700 hover:bg-butter-100"
+                    }`}
+                  >
+                    <ArrowRightLeft className="w-3.5 h-3.5 shrink-0" />
+                    <span>EVM (1Click)</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Address Field */}
+            {isEvmPayout ? (
+              <div className="space-y-3">
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-brown-900 block">
+                    Receive Asset &amp; Network
+                  </label>
+                  <EvmAssetDropdown
+                    selectedTokenId={evmTokenId}
+                    onSelectToken={(token) => setEvmTokenId(token.id)}
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-semibold text-brown-900">
+                      Recipient EVM Address (0x...)
+                    </label>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          const conn = await connectInjectedWallet();
+                          if (conn?.address) {
+                            setRecipientEvmAddress(conn.address);
+                            setInlineNotice(null);
+                          }
+                        } catch (e: any) {
+                          setInlineNotice(e?.message || "Could not connect EVM wallet.");
+                        }
+                      }}
+                      className="text-xs font-bold text-brown-800 hover:text-brown-950 flex items-center gap-1 cursor-pointer"
+                    >
+                      <Wallet className="w-3.5 h-3.5" />
+                      <span>Connect EVM Wallet</span>
+                    </button>
+                  </div>
+                  <Input
+                    value={recipientEvmAddress}
+                    onChange={(e) => {
+                      setRecipientEvmAddress(e.target.value);
+                      setInlineNotice(null);
+                    }}
+                    placeholder="0x..."
+                    className={`font-mono text-xs ${
+                      recipientEvmAddress.trim().length > 0
+                        ? isValidEvmAddress
+                          ? "border-emerald-400 focus:ring-emerald-400"
+                          : "border-rose-300 focus:ring-rose-300"
+                        : ""
+                    }`}
+                  />
+                </div>
+
+                <div className="p-2.5 bg-amber-50 border border-amber-300 rounded-xl flex items-start gap-2 text-xs text-amber-950">
+                  <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <div className="space-y-0.5">
+                    <span className="font-bold">Public EVM Settlement (NEAR 1Click)</span>
+                    <p className="text-[11px] text-amber-900 leading-snug">
+                      Your ZEC escrow will swap via NEAR Intents 1Click to your 0x... address. Standard swap/bridge fees apply and EVM settlement is public on the destination chain.
+                    </p>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-semibold text-brown-900">
+                    Payout Address (t1... or u1...)
+                  </label>
                 {isLockedAddress && !isEditingAddress ? (
                   <div className="flex items-center gap-2">
                     <span className="text-[11px] font-semibold text-emerald-800 bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-200">
@@ -704,25 +855,32 @@ export function ClaimModal({
                 </p>
               )}
             </div>
+            )}
 
             <Button
               onClick={handleClaim}
               disabled={
-                !recipientAddress.trim() ||
                 activeTotalZec <= MINING_FEE_ZEC ||
-                Boolean(addressValidation && !addressValidation.isValid) ||
-                Boolean(addressValidation?.isNetworkMismatch) ||
-                Boolean(
-                  addressValidation &&
-                    addressValidation.type !== "unified" &&
-                    addressValidation.type !== "p2pkh" &&
-                    addressValidation.type !== "p2sh"
-                )
+                (isEvmPayout
+                  ? !isValidEvmAddress
+                  : !recipientAddress.trim() ||
+                    Boolean(addressValidation && !addressValidation.isValid) ||
+                    Boolean(addressValidation?.isNetworkMismatch) ||
+                    Boolean(
+                      addressValidation &&
+                        addressValidation.type !== "unified" &&
+                        addressValidation.type !== "p2pkh" &&
+                        addressValidation.type !== "p2sh"
+                    ))
               }
               variant="primary"
               className="w-full h-11 text-sm font-semibold gap-2 mt-2 shadow-subtle cursor-pointer"
             >
-              <span>Disburse {netReceiveZec} ZEC to Wallet</span>
+              <span>
+                {isEvmPayout
+                  ? `Claim ${netReceiveZec} ZEC -> EVM`
+                  : `Disburse ${netReceiveZec} ZEC to Wallet`}
+              </span>
               <ArrowRight className="w-4 h-4" />
             </Button>
           </div>

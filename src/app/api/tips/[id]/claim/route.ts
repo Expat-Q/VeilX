@@ -25,8 +25,41 @@ export async function POST(
       );
     }
 
-    // 2. Parse & Validate Payload (supports explicit UA or bound Zcash Name)
+    // 2. Parse & Validate Payload (supports Shielded ZEC UA / .zcash OR Cross-Chain EVM payout via NEAR Intents 1Click)
     const body = await req.json().catch(() => ({}));
+    const payoutMode = body.payoutMode === "evm" ? "evm" : "zec";
+
+    if (payoutMode === "evm") {
+      const recipientEvmAddress = typeof body.recipientEvmAddress === "string" ? body.recipientEvmAddress.trim() : "";
+      const evmTokenId = typeof body.evmTokenId === "string" ? body.evmTokenId.trim() : "usdc-base";
+
+      if (!/^0x[a-fA-F0-9]{40}$/.test(recipientEvmAddress)) {
+        return NextResponse.json(
+          { error: "Valid EVM recipient address (0x...) is required for cross-chain payout." },
+          { status: 400 }
+        );
+      }
+
+      const result = await dbService.claimTip({
+        tipId: tipId.trim(),
+        payoutMode: "evm",
+        evmTokenId,
+        recipientEvmAddress,
+        claimantXUserId: user.xUserId,
+        claimantUsername: user.xUsername,
+      });
+
+      return NextResponse.json({
+        success: true,
+        tip: result.tip,
+        claimTxid: result.claimTxid,
+        payoutMode: "evm",
+        evmSwapDepositAddress: result.evmSwapDepositAddress,
+        estimatedEvmOutput: result.estimatedEvmOutput,
+        message: "ZEC swept from escrow to NEAR Intents 1Click for EVM settlement!",
+      });
+    }
+
     let targetAddress = typeof body.recipientShieldedAddress === "string" ? body.recipientShieldedAddress.trim() : "";
 
     if (!targetAddress || isZnsNameFormat(targetAddress)) {
@@ -65,6 +98,7 @@ export async function POST(
       success: true,
       tip: result.tip,
       claimTxid: result.claimTxid,
+      payoutMode: "zec",
       message: "Tip successfully claimed and broadcasted to Zcash network!",
     });
   } catch (error: any) {
@@ -105,7 +139,9 @@ export async function POST(
     if (
       message.includes("TIP_NOT_FUNDED") ||
       message.includes("TIP_ALREADY_CLAIMED") ||
-      message.includes("INVALID_RECIPIENT_ADDRESS")
+      message.includes("INVALID_RECIPIENT_ADDRESS") ||
+      message.includes("INVALID_EVM_ADDRESS") ||
+      message.includes("UNSUPPORTED_SWAP_TOKEN")
     ) {
       return NextResponse.json({ error: message }, { status: 400 });
     }

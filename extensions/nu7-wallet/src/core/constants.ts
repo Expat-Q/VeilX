@@ -17,9 +17,9 @@ export const CONSENSUS_BRANCH_ID = {
 
 /**
  * Active Consensus Branch ID on Zcash Testnet:
- * Live testnet nodes currently run Ironwood (0x37A5165B).
+ * Updated to NU7 (0x77190AD9); live RPC nodes override dynamically when available.
  */
-export const ACTIVE_TESTNET_BRANCH_ID = CONSENSUS_BRANCH_ID.IRONWOOD;
+export const ACTIVE_TESTNET_BRANCH_ID = CONSENSUS_BRANCH_ID.NU7;
 export const NU7_BRANCH_ID = CONSENSUS_BRANCH_ID.NU7;
 export const NU7_BRANCH_ID_HEX = "77190ad9";
 

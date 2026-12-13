@@ -26,7 +26,10 @@ export async function GET(
         const targetZats = Math.round(paylink.amountZec * 1e8);
         const totalZats = utxos.reduce((acc: bigint, u: any) => acc + BigInt(u.satoshis), 0n);
         if (utxos.length > 0 && totalZats >= BigInt(targetZats)) {
-          const matchingTxid = utxos[0].txid;
+          const sortedUtxos = [...utxos].sort((a: any, b: any) =>
+            Number(BigInt(b.satoshis || 0) - BigInt(a.satoshis || 0))
+          );
+          const matchingTxid = sortedUtxos[0].txid;
           const settled = await dbService.settlePayLink({
             slug: paylink.slug,
             paidTxid: matchingTxid,

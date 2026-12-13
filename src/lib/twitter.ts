@@ -2,11 +2,11 @@ import crypto from "crypto";
 
 const TWITTER_CLIENT_ID = process.env.TWITTER_CLIENT_ID || "demo_client_id";
 const TWITTER_CLIENT_SECRET = process.env.TWITTER_CLIENT_SECRET || "";
-const RENDER_DEFAULT_CALLBACK_URL = "https://veilxapp.onrender.com/api/auth/callback/twitter";
-const RENDER_DEFAULT_APP_URL = "https://veilxapp.onrender.com";
+const RENDER_DEFAULT_CALLBACK_URL = "https://veilxapp.xyz/api/auth/callback/twitter";
+const RENDER_DEFAULT_APP_URL = "https://veilxapp.xyz";
 
 export function getBaseAppUrl(req?: { headers: { get: (name: string) => string | null } }): string {
-  const allowedHosts = new Set<string>();
+  const allowedHosts = new Set<string>(["veilxapp.xyz", "www.veilxapp.xyz"]);
   for (const envUrl of [
     process.env.NEXT_PUBLIC_APP_URL,
     process.env.RENDER_EXTERNAL_URL,
@@ -21,7 +21,7 @@ export function getBaseAppUrl(req?: { headers: { get: (name: string) => string |
   }
 
   if (req) {
-    const rawHost = (req.headers.get("host") || "").trim().toLowerCase();
+    const rawHost = (req.headers.get("x-forwarded-host") || req.headers.get("host") || "").trim().toLowerCase();
     if (/^(localhost|127\.0\.0\.1)(:\d+)?$/.test(rawHost)) {
       return `http://${rawHost}`;
     }

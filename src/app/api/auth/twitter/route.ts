@@ -12,6 +12,10 @@ export async function GET(req: NextRequest) {
   let dynamicCallback: string | undefined = undefined;
   if (host.includes("localhost") || host.includes("127.0.0.1")) {
     dynamicCallback = `http://${host}/api/auth/callback/twitter`;
+  } else if (host.includes("www.veilxapp.xyz")) {
+    dynamicCallback = "https://www.veilxapp.xyz/api/auth/callback/twitter";
+  } else if (host.includes("veilxapp.xyz")) {
+    dynamicCallback = "https://veilxapp.xyz/api/auth/callback/twitter";
   } else if (host.includes("veilxapp.onrender.com")) {
     dynamicCallback = "https://veilxapp.onrender.com/api/auth/callback/twitter";
   } else if (host.includes("veilx.thearchive1111.xyz")) {

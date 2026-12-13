@@ -461,9 +461,17 @@ export async function extractRawOrchardAddressHex(address: string, wasm?: any): 
   );
 }
 
+interface RpcEndpointHealth {
+  consecutiveFailures: number;
+  circuitOpenUntil: number;
+  lastLatencyMs: number;
+}
+
 export class ZalletClient {
   private url: string;
   private headers: Record<string, string>;
+  private endpointHealth = new Map<string, RpcEndpointHealth>();
+  private cachedBlockInfo: { value: { chain: string; blocks: number; verificationprogress: number; synced: boolean }; fetchedAt: number } | null = null;
 
   constructor(customUrl?: string) {
     this.url = customUrl || process.env.ZALLET_RPC_URL || ZALLET_RPC_URL;
@@ -506,89 +514,186 @@ export class ZalletClient {
     return headers;
   }
 
+  private getRpcPool(): Array<{ url: string; headers: Record<string, string> }> {
+    const primaryUrl = this.getEffectiveUrl();
+    const candidates: Array<{ url: string; apiKey?: string }> = [
+      { url: primaryUrl, apiKey: process.env.ZALLET_RPC_API_KEY || process.env.NOWNODES_API_KEY },
+      ...(process.env.NOWNODES_RPC_URL
+        ? [{ url: process.env.NOWNODES_RPC_URL, apiKey: process.env.NOWNODES_API_KEY }]
+        : []),
+      ...(process.env.ZCASH_FALLBACK_RPC_URL
+        ? [{ url: process.env.ZCASH_FALLBACK_RPC_URL, apiKey: process.env.ZCASH_FALLBACK_RPC_API_KEY }]
+        : []),
+    ];
+
+    const seen = new Set<string>();
+    const unique: Array<{ url: string; headers: Record<string, string> }> = [];
+    for (const c of candidates) {
+      const cleanUrl = (c.url || "").trim();
+      if (!cleanUrl || seen.has(cleanUrl)) continue;
+      seen.add(cleanUrl);
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (c.apiKey) {
+        headers["api-key"] = c.apiKey;
+        headers["x-api-key"] = c.apiKey;
+      } else if (cleanUrl === primaryUrl) {
+        Object.assign(headers, this.getEffectiveHeaders());
+      }
+      unique.push({ url: cleanUrl, headers });
+    }
+
+    const now = Date.now();
+    const healthy = unique
+      .filter((e) => (this.endpointHealth.get(e.url)?.circuitOpenUntil || 0) <= now)
+      .sort(
+        (a, b) =>
+          (this.endpointHealth.get(a.url)?.lastLatencyMs || 0) -
+          (this.endpointHealth.get(b.url)?.lastLatencyMs || 0)
+      );
+    const cooling = unique.filter((e) => (this.endpointHealth.get(e.url)?.circuitOpenUntil || 0) > now);
+    return [...healthy, ...cooling];
+  }
+
+  private recordRpcSuccess(url: string, latencyMs: number) {
+    this.endpointHealth.set(url, {
+      consecutiveFailures: 0,
+      circuitOpenUntil: 0,
+      lastLatencyMs: latencyMs,
+    });
+  }
+
+  private recordRpcFailure(url: string) {
+    const prev = this.endpointHealth.get(url) || { consecutiveFailures: 0, circuitOpenUntil: 0, lastLatencyMs: 9999 };
+    const failures = prev.consecutiveFailures + 1;
+    // Open 60s circuit breaker after 2 consecutive failures (or immediately on first timeout/error in pool > 1)
+    const cooldownMs = failures >= 1 ? 60_000 : 0;
+    this.endpointHealth.set(url, {
+      consecutiveFailures: failures,
+      circuitOpenUntil: Date.now() + cooldownMs,
+      lastLatencyMs: prev.lastLatencyMs,
+    });
+  }
+
   async call<T = any>(method: string, params: any[] = [], customTimeoutMs?: number): Promise<T> {
     const defaultTimeout =
       method === "sendrawtransaction" || method === "z_sendmany" || method === "z_shieldcoinbase"
         ? 25000
         : 12000;
     const timeoutMs = customTimeoutMs || defaultTimeout;
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+    const pool = this.getRpcPool();
+    let lastError: any = null;
 
-    try {
-      const effectiveUrl = this.getEffectiveUrl();
-      const effectiveHeaders = this.getEffectiveHeaders();
-      const res = await fetch(effectiveUrl, {
-        method: "POST",
-        headers: effectiveHeaders,
-        body: JSON.stringify({
-          jsonrpc: "2.0",
-          id: crypto.randomBytes(4).toString("hex"),
-          method,
-          params,
-        }),
-        signal: controller.signal,
-      });
+    for (const endpoint of pool) {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+      const startedAt = Date.now();
 
-      const text = await res.text();
-      let json: any = null;
       try {
-        json = JSON.parse(text);
-      } catch {
-        json = null;
-      }
+        const res = await fetch(endpoint.url, {
+          method: "POST",
+          headers: endpoint.headers,
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: crypto.randomBytes(4).toString("hex"),
+            method,
+            params,
+          }),
+          signal: controller.signal,
+        });
 
-      if (json?.error) {
-        throw new Error(`Zallet RPC Error (${json.error.code}): ${json.error.message}`);
-      }
-
-      if (!res.ok) {
-        throw new Error(`Zallet RPC HTTP error: ${res.status} ${res.statusText} - ${text}`);
-      }
-
-      return json.result as T;
-    } catch (error: any) {
-      // Automatic Secondary RPC Failover (e.g. NowNodes fallback if GetBlock is unreachable)
-      const fallbackUrl = process.env.NOWNODES_RPC_URL;
-      const fallbackApiKey = process.env.NOWNODES_API_KEY;
-      if (fallbackUrl && this.url !== fallbackUrl) {
+        const text = await res.text();
+        let json: any = null;
         try {
-          const fallbackHeaders: Record<string, string> = { "Content-Type": "application/json" };
-          if (fallbackApiKey) {
-            fallbackHeaders["api-key"] = fallbackApiKey;
-            fallbackHeaders["x-api-key"] = fallbackApiKey;
-          }
-          const fbRes = await fetch(fallbackUrl, {
-            method: "POST",
-            headers: fallbackHeaders,
-            body: JSON.stringify({
-              jsonrpc: "2.0",
-              id: crypto.randomBytes(4).toString("hex"),
-              method,
-              params,
-            }),
-          });
-          if (fbRes.ok) {
-            const fbJson = await fbRes.json();
-            if (!fbJson.error && fbJson.result !== undefined) {
-              return fbJson.result as T;
-            }
-          }
+          json = JSON.parse(text);
         } catch {
-          // Fall through to standard failure handler below
+          json = null;
         }
-      }
 
-      const isTimeout = error.name === "AbortError";
-      const failureReason = isTimeout ? `RPC request '${method}' timed out after ${timeoutMs}ms` : (error.message || "Connection refused");
+        if (json?.error) {
+          throw new Error(`Zallet RPC Error (${json.error.code}): ${json.error.message}`);
+        }
 
-      if (!ALLOW_PAYMENT_SIMULATION) {
-        throw new Error(`Zcash node RPC call '${method}' failed: ${failureReason}. (Simulation is disabled in this environment)`);
+        if (!res.ok) {
+          throw new Error(`Zallet RPC HTTP error: ${res.status} ${res.statusText} - ${text}`);
+        }
+
+        this.recordRpcSuccess(endpoint.url, Date.now() - startedAt);
+        return json.result as T;
+      } catch (error: any) {
+        lastError = error;
+        this.recordRpcFailure(endpoint.url);
+      } finally {
+        clearTimeout(timeoutId);
       }
-      return this.getMockFallback(method, params);
-    } finally {
-      clearTimeout(timeoutId);
     }
+
+    const isTimeout = lastError?.name === "AbortError";
+    const failureReason = isTimeout
+      ? `RPC request '${method}' timed out after ${timeoutMs}ms`
+      : (lastError?.message || "Connection refused");
+
+    if (!ALLOW_PAYMENT_SIMULATION) {
+      throw new Error(`Zcash node RPC call '${method}' failed: ${failureReason}. (Simulation is disabled in this environment)`);
+    }
+    return this.getMockFallback(method, params);
+  }
+
+  /**
+   * Broadcasts a signed raw V5 transaction across the healthy RPC pool with automatic failover.
+   */
+  async broadcastRawTransaction(rawTxHex: string): Promise<string> {
+    if (ALLOW_PAYMENT_SIMULATION) {
+      return this.call<string>("sendrawtransaction", [rawTxHex]);
+    }
+
+    const pool = this.getRpcPool();
+    let lastError: any = null;
+
+    for (const endpoint of pool) {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 25000);
+      const startedAt = Date.now();
+      try {
+        const res = await fetch(endpoint.url, {
+          method: "POST",
+          headers: endpoint.headers,
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: crypto.randomBytes(4).toString("hex"),
+            method: "sendrawtransaction",
+            params: [rawTxHex],
+          }),
+          signal: controller.signal,
+        });
+        const text = await res.text();
+        let json: any = null;
+        try {
+          json = JSON.parse(text);
+        } catch {
+          json = null;
+        }
+        if (json?.error) {
+          throw new Error(`RPC Error (${json.error.code}): ${json.error.message}`);
+        }
+        if (!res.ok) {
+          throw new Error(`RPC HTTP error: ${res.status} ${res.statusText}`);
+        }
+        if (typeof json?.result === "string" && json.result.trim()) {
+          this.recordRpcSuccess(endpoint.url, Date.now() - startedAt);
+          return json.result.trim();
+        }
+        throw new Error(`Unexpected sendrawtransaction response: ${text}`);
+      } catch (err: any) {
+        lastError = err;
+        this.recordRpcFailure(endpoint.url);
+      } finally {
+        clearTimeout(timeoutId);
+      }
+    }
+
+    throw new Error(
+      `BROADCAST_FAILED_ALL_RPCS: ${lastError?.message || "All Zcash RPC endpoints rejected or timed out."}`
+    );
   }
 
   /**
@@ -660,14 +765,20 @@ export class ZalletClient {
    * Gets Zcash blockchain synchronization state and network info
    */
   async getBlockchainInfo(): Promise<{ chain: string; blocks: number; verificationprogress: number; synced: boolean }> {
+    const now = Date.now();
+    if (this.cachedBlockInfo && now - this.cachedBlockInfo.fetchedAt < 5000) {
+      return this.cachedBlockInfo.value;
+    }
     try {
       const info = await this.call<any>("getblockchaininfo", []);
-      return {
+      const parsed = {
         chain: info.chain || ZCASH_NETWORK,
         blocks: info.blocks || 0,
         verificationprogress: info.verificationprogress || 0,
         synced: (info.verificationprogress || 0) >= 0.999,
       };
+      this.cachedBlockInfo = { value: parsed, fetchedAt: now };
+      return parsed;
     } catch (e) {
       if (!ALLOW_PAYMENT_SIMULATION) {
         throw e;
@@ -948,7 +1059,7 @@ export class ZalletClient {
             });
 
             if (signed?.raw_hex) {
-              const broadcastTxid = await this.call<string>("sendrawtransaction", [signed.raw_hex]);
+              const broadcastTxid = await this.broadcastRawTransaction(signed.raw_hex);
               if (broadcastTxid && typeof broadcastTxid === "string" && broadcastTxid.length === 64) {
                 console.log(`[Escrow Outflow] ✓ Transaction successfully broadcasted on Zcash network: ${broadcastTxid}`);
                 return {
@@ -1092,7 +1203,7 @@ export class ZalletClient {
               bindingSigHex: spendBundle.binding_sig_hex,
             });
 
-            const broadcastTxid = await this.call<string>("sendrawtransaction", [rawTxHex]);
+            const broadcastTxid = await this.broadcastRawTransaction(rawTxHex);
             if (broadcastTxid && typeof broadcastTxid === "string" && broadcastTxid.length === 64) {
               console.log(`[Escrow Shielded Outflow] ✓ Transaction broadcasted on Zcash network: ${broadcastTxid}`);
               return {

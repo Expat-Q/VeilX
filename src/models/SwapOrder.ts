@@ -6,7 +6,8 @@ export type SwapOrderStatus =
   | "DETECTED"
   | "CONVERTING"
   | "SETTLED"
-  | "EXPIRED";
+  | "EXPIRED"
+  | "REFUNDED";
 
 export interface ISwapOrder extends Document {
   orderId: string;
@@ -20,6 +21,11 @@ export interface ISwapOrder extends Document {
   status: SwapOrderStatus;
   settlementZecTxid?: string;
   depositTxHash?: string;
+  provider?: "near_intents_1click" | "simulation";
+  correlationId?: string;
+  quoteSignature?: string;
+  depositMemo?: string;
+  refundAddress?: string;
   createdAtMs: number;
   expiresAtMs: number;
   createdAt: Date;
@@ -48,12 +54,17 @@ const SwapOrderSchema = new Schema<ISwapOrder>(
     estimatedMinutes: { type: Number, default: 2 },
     status: {
       type: String,
-      enum: ["WAITING_DEPOSIT", "DETECTED", "CONVERTING", "SETTLED", "EXPIRED"],
+      enum: ["WAITING_DEPOSIT", "DETECTED", "CONVERTING", "SETTLED", "EXPIRED", "REFUNDED"],
       default: "WAITING_DEPOSIT",
       index: true,
     },
     settlementZecTxid: { type: String, index: true },
     depositTxHash: { type: String, index: true },
+    provider: { type: String, enum: ["near_intents_1click", "simulation"] },
+    correlationId: { type: String },
+    quoteSignature: { type: String },
+    depositMemo: { type: String },
+    refundAddress: { type: String },
     createdAtMs: { type: Number, required: true },
     expiresAtMs: { type: Number, required: true, index: true },
   },
