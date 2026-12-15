@@ -4,7 +4,7 @@ process.env.ESCROW_PLATFORM_TRANSPARENT_KEY =
   "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 import assert from "assert";
 import { dbService } from "../src/lib/db-service";
-import { zallet } from "../src/lib/zcash";
+import { zallet, ZCASH_NETWORK } from "../src/lib/zcash";
 
 // Stubs for unit test execution
 zallet.getNewEscrowAddress = async () => ({
@@ -71,7 +71,11 @@ async function main() {
     });
 
     assert(request, "Request should be created");
-    assert(request.escrowDepositAddress && request.escrowDepositAddress.startsWith("t1"), "Should generate deterministic t1 escrow address");
+    const expectedPrefix = ZCASH_NETWORK === "testnet" ? "tm" : "t1";
+    assert(
+      request.escrowDepositAddress && request.escrowDepositAddress.startsWith(expectedPrefix),
+      `Should generate deterministic ${expectedPrefix} escrow address (got ${request.escrowDepositAddress})`
+    );
     assert.strictEqual(request.status, "PENDING");
   });
 
@@ -109,7 +113,11 @@ async function main() {
     });
 
     assert(paylink, "PayLink should be created");
-    assert(paylink.escrowDepositAddress && paylink.escrowDepositAddress.startsWith("t1"), "Should generate deterministic t1 escrow address");
+    const expectedPrefix = ZCASH_NETWORK === "testnet" ? "tm" : "t1";
+    assert(
+      paylink.escrowDepositAddress && paylink.escrowDepositAddress.startsWith(expectedPrefix),
+      `Should generate deterministic ${expectedPrefix} escrow address (got ${paylink.escrowDepositAddress})`
+    );
     assert.strictEqual(paylink.status, "UNPAID");
   });
 

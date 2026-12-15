@@ -33,7 +33,8 @@ export async function POST(req: NextRequest) {
     }
 
     const body = await req.json().catch(() => ({}));
-    const tipId = typeof body.tipId === "string" ? body.tipId.trim() : "";
+    const rawId = typeof body.tipId === "string" ? body.tipId : typeof body.entityId === "string" ? body.entityId : "";
+    const tipId = rawId.trim();
     const destinationAddress =
       typeof body.destinationAddress === "string" ? body.destinationAddress.trim() : "";
     const idempotencyKey =

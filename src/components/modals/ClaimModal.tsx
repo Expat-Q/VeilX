@@ -322,8 +322,7 @@ export function ClaimModal({
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            entityType: "tip",
-            entityId: tip.id,
+            tipId: tip.id,
             destinationAddress: recipientAddress.trim(),
             idempotencyKey: `claim_${tip.id}`,
           }),
@@ -343,9 +342,15 @@ export function ClaimModal({
             if (st === "PROCESSING") {
               setProverPercent(70);
               setProverMessage("Worker constructing and signing Zcash payout...");
-            } else if (st === "BROADCASTED" || st === "CONFIRMING" || st === "CONFIRMED") {
+            } else if (st === "BROADCASTED" || st === "CONFIRMING") {
+              setProverPercent(90);
+              if (stData.intent.broadcastTxid) {
+                setOutflowTxid(stData.intent.broadcastTxid);
+              }
+              setProverMessage("Broadcasted to Zcash — waiting for on-chain confirmation...");
+            } else if (st === "CONFIRMED") {
               setProverPercent(100);
-              setOutflowTxid(stData.intent.broadcastTxid || "Broadcasted");
+              setOutflowTxid(stData.intent.broadcastTxid || "Confirmed");
               setClaimState("SUCCESS");
               if (onClaimSuccess) onClaimSuccess(tip.id);
               return;
@@ -353,10 +358,10 @@ export function ClaimModal({
               throw new Error(stData?.intent?.lastError || "Payout intent failed. Funds remain safe in escrow.");
             }
           }
-          // Still processing in background — show safe handoff without failing
-          setProverPercent(100);
+          // Still confirming in background — show safe handoff without claiming final confirmation prematurely
+          setProverPercent(95);
           setPayoutOpid(intentId);
-          setOutflowTxid("Queued — Confirming on Zcash");
+          setOutflowTxid((prev) => prev || "Broadcasted — Confirming on Zcash");
           setClaimState("SUCCESS");
           if (onClaimSuccess) onClaimSuccess(tip.id);
           return;

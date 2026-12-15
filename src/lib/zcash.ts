@@ -549,9 +549,11 @@ export class ZalletClient {
       return json.result as T;
     } catch (error: any) {
       // Automatic Secondary RPC Failover (e.g. NowNodes fallback if GetBlock is unreachable)
+      // NEVER automatically retry non-idempotent wallet-spending RPC writes on a second provider after timeout.
+      const isNonIdempotentSpend = method === "z_sendmany" || method === "z_shieldcoinbase";
       const fallbackUrl = process.env.NOWNODES_RPC_URL;
       const fallbackApiKey = process.env.NOWNODES_API_KEY;
-      if (fallbackUrl && this.url !== fallbackUrl) {
+      if (!isNonIdempotentSpend && fallbackUrl && this.url !== fallbackUrl) {
         try {
           const fallbackHeaders: Record<string, string> = { "Content-Type": "application/json" };
           if (fallbackApiKey) {
