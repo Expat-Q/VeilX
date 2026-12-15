@@ -373,7 +373,13 @@ export function DashboardOverview({
   const pendingTips = allClaimable;
 
   const syncingTips = activity.filter(
-    (a) => a.type === "received" && (a.status === "CLAIMING" || a.status === "PENDING_VERIFICATION" || a.status === "FUNDING_DETECTED")
+    (a) =>
+      a.type === "received" &&
+      (a.status === "CLAIMING" ||
+        a.status === "BROADCASTED" ||
+        a.status === "CONFIRMING" ||
+        a.status === "PENDING_VERIFICATION" ||
+        a.status === "FUNDING_DETECTED")
   );
 
   const pendingIncomingTotal = allClaimable.reduce(
@@ -400,7 +406,14 @@ export function DashboardOverview({
   const isItemSentOrPaid = (a: any) => {
     // 1. Tips sent by the user (must be at least funded in escrow or claimed)
     if (a.type === "sent") {
-      return a.status === "FUNDED" || a.status === "CLAIMED" || a.status === "CLAIMING" || a.status === "FUNDING_DETECTED";
+      return (
+        a.status === "FUNDED" ||
+        a.status === "CLAIMED" ||
+        a.status === "CLAIMING" ||
+        a.status === "BROADCASTED" ||
+        a.status === "CONFIRMING" ||
+        a.status === "FUNDING_DETECTED"
+      );
     }
     // 2. Incoming requests paid by the user (target has paid/broadcasted)
     if (a.type === "request" && a.isIncoming) {
@@ -1226,6 +1239,8 @@ export function DashboardOverview({
                           </Button>
                           <StatusBadge status={item.status} />
                         </div>
+                      ) : item.status === "BROADCASTED" || item.status === "CONFIRMING" ? (
+                        <StatusBadge status={item.status} customLabel="Confirming on Zcash" />
                       ) : item.status === "CLAIMED" ? (
                         <StatusBadge status="CLAIMED" customLabel="Claimed" />
                       ) : item.status === "FUNDING_DETECTED" ? (
@@ -1239,6 +1254,8 @@ export function DashboardOverview({
                         customLabel={
                           item.type === "sent" && item.status === "FUNDED"
                             ? "Delivered to Escrow"
+                            : item.type === "sent" && (item.status === "BROADCASTED" || item.status === "CONFIRMING")
+                            ? "Claim Confirming on Zcash"
                             : item.type === "sent" && item.status === "CLAIMED"
                             ? "Claimed by Recipient"
                             : item.type === "sent" && item.status === "PENDING_VERIFICATION"

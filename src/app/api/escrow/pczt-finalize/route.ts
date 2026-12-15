@@ -11,7 +11,8 @@ import {
   extractRawOrchardAddressHex,
 } from "@/lib/zcash";
 import { deriveTipEscrowKeypair } from "@/lib/escrow/tip-escrow-keys";
-import { checkPayoutCircuitBreaker } from "@/lib/escrow/circuit-breaker";
+import { checkPayoutCircuitBreakerDistributed } from "@/lib/escrow/circuit-breaker";
+import { rateLimitDistributed, getClientIp } from "@/lib/rate-limit";
 import { getWasmEngine } from "@/lib/escrow/ufvk-watcher";
 import { connectToDatabase } from "@/lib/mongodb";
 import { ObjectId } from "mongodb";
@@ -23,6 +24,14 @@ export const maxDuration = 60;
 
 export async function POST(req: NextRequest) {
   try {
+    const rl = await rateLimitDistributed(`pczt_finalize_${getClientIp(req)}`, { limit: 30, windowMs: 60000 });
+    if (!rl.success) {
+      return NextResponse.json<PcztFinalizeResponse>(
+        { success: false, error: `RATE_LIMIT_EXCEEDED: Retry in ${rl.resetSeconds}s.` },
+        { status: 429 }
+      );
+    }
+
     const body: PcztFinalizeRequest & {
       transparentUtxo?: ShieldingPcztParams["transparentUtxo"];
       expiryHeight?: number;
@@ -283,9 +292,9 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 3. SEC-04: Circuit Breaker Check before transaction broadcast
+    // 3. SEC-03: Distributed fail-closed Circuit Breaker Check before transaction broadcast
     try {
-      checkPayoutCircuitBreaker(netPayoutZec);
+      await checkPayoutCircuitBreakerDistributed(netPayoutZec);
     } catch (cbErr: any) {
       console.warn(`[SECURITY_AUDIT] Circuit breaker tripped for ${itemType} ${entityId}:`, cbErr.message);
       await suspendItemState(db, itemType, entityId, cbErr.message);

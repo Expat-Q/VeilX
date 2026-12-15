@@ -5,6 +5,8 @@ export type TipStatus =
   | "FUNDING_DETECTED"
   | "FUNDED"
   | "CLAIMING"
+  | "BROADCASTED"
+  | "CONFIRMING"
   | "PENDING_VERIFICATION"
   | "CLAIMED"
   | "CANCELLED"
@@ -74,6 +76,8 @@ const TipSchema = new Schema<ITip>(
         "FUNDING_DETECTED",
         "FUNDED",
         "CLAIMING",
+        "BROADCASTED",
+        "CONFIRMING",
         "PENDING_VERIFICATION",
         "CLAIMED",
         "CANCELLED",

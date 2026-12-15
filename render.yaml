@@ -2,7 +2,7 @@ services:
   - type: web
     name: veilx
     runtime: node
-    plan: free
+    plan: starter
     region: oregon
     buildCommand: npm install && npm run build
     startCommand: npm start
@@ -15,11 +15,19 @@ services:
         value: mainnet
       - key: NEXT_PUBLIC_ZCASH_NETWORK
         value: mainnet
+      - key: ALLOW_PAYMENT_SIMULATION
+        value: "false"
       - key: ENABLE_TESTNET_SIMULATION
+        value: "false"
+      - key: NEXT_PUBLIC_USE_ASYNC_CLAIM_QUEUE
         value: "false"
       - key: MONGODB_URI
         sync: false
       - key: SESSION_SECRET
+        sync: false
+      - key: CRON_SECRET
+        sync: false
+      - key: ADMIN_API_SECRET
         sync: false
       - key: ESCROW_PLATFORM_TRANSPARENT_KEY
         sync: false
@@ -36,8 +44,28 @@ services:
       - key: TWITTER_CLIENT_SECRET
         sync: false
       - key: TWITTER_CALLBACK_URL
-        value: https://veilxapp.onrender.com/api/auth/callback/twitter
+        value: https://veilxapp.xyz/api/auth/callback/twitter
       - key: NEXT_PUBLIC_APP_URL
-        value: https://veilxapp.onrender.com
+        value: https://veilxapp.xyz
       - key: TWITTER_BEARER_TOKEN
+        sync: false
+
+  # Scheduled reconciliation & payout-intent recovery (replaces Vercel cron, which does not run on Render)
+  - type: cron
+    name: veilx-reconcile
+    runtime: node
+    plan: starter
+    region: oregon
+    schedule: "*/5 * * * *"
+    buildCommand: "echo 'Cron worker ready'"
+    startCommand: >-
+      node -e "fetch('https://veilxapp.xyz/api/cron/reconcile', {
+        method: 'GET',
+        headers: { Authorization: 'Bearer ' + (process.env.CRON_SECRET || '') }
+      }).then(async (r) => {
+        console.log('Reconcile HTTP', r.status, await r.text());
+        if (!r.ok) process.exit(1);
+      }).catch((e) => { console.error(e); process.exit(1); })"
+    envVars:
+      - key: CRON_SECRET
         sync: false

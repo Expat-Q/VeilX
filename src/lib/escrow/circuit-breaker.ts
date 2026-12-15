@@ -5,11 +5,27 @@
 
 import {
   isPayoutsHalted,
+  isPayoutsHaltedDistributed,
   setPayoutsHalted,
+  setPayoutsHaltedDistributed,
   checkPayoutCircuitBreaker as checkGlobalCircuitBreaker,
 } from "../payout-controls";
 
-export { isPayoutsHalted, setPayoutsHalted };
+export { isPayoutsHalted, isPayoutsHaltedDistributed, setPayoutsHalted, setPayoutsHaltedDistributed };
+
+/**
+ * Distributed, fail-closed circuit breaker check (SEC-03).
+ * Consults shared MongoDB emergency halt state across all instances before allowing any payout.
+ */
+export async function checkPayoutCircuitBreakerDistributed(netPayoutZec?: number): Promise<void> {
+  const halted = await isPayoutsHaltedDistributed();
+  if (halted) {
+    throw new Error(
+      "PAYOUTS_HALTED: Shared emergency payout circuit breaker is ACTIVE (or unverifiable in production). Outgoing payouts are suspended."
+    );
+  }
+  checkPayoutCircuitBreaker(netPayoutZec);
+}
 
 /**
  * Validates payout against emergency kill switch and value bounds.

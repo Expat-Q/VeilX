@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { dbService } from "@/lib/db-service";
 import { getCurrentUser } from "@/lib/auth";
 import { lookupTwitterUser } from "@/lib/twitter";
-import { rateLimit, getClientIp } from "@/lib/rate-limit";
+import { rateLimitDistributed, getClientIp } from "@/lib/rate-limit";
 
 export async function GET(req: NextRequest) {
   try {
@@ -21,7 +21,7 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   try {
     const ip = getClientIp(req);
-    const rl = rateLimit(`create_tip_${ip}`, { limit: 20, windowMs: 60000 });
+    const rl = await rateLimitDistributed(`create_tip_${ip}`, { limit: 20, windowMs: 60000 });
     if (!rl.success) {
       return NextResponse.json(
         { error: `RATE_LIMIT_EXCEEDED: Too many tip requests. Retry in ${rl.resetSeconds}s.` },
@@ -64,12 +64,25 @@ export async function POST(req: NextRequest) {
       console.warn("Could not lookup numeric X user ID for recipient:", err);
     }
 
+    // SEC-05: In production, require an immutable numeric X user ID for new tips
+    // (never silently bind new production funds to a mutable/recyclable username).
+    const isNumericId = Boolean(resolvedXUserId && /^\d+$/.test(resolvedXUserId));
+    if (process.env.NODE_ENV === "production" && !isNumericId) {
+      return NextResponse.json(
+        {
+          error:
+            "RECIPIENT_ID_UNRESOLVED: Could not verify the recipient's immutable X account ID right now. Please retry shortly.",
+        },
+        { status: 422 }
+      );
+    }
+
     const user = await getCurrentUser();
 
     const tip = await dbService.createTip({
       senderUserId: isAnonymous ? undefined : user?.userId,
       senderUsername: isAnonymous ? undefined : user?.xUsername,
-      recipientXUserId: resolvedXUserId || cleanUsername,
+      recipientXUserId: isNumericId ? resolvedXUserId! : cleanUsername,
       recipientUsername: cleanUsername,
       amountZec: numericAmount,
       isAnonymous: Boolean(isAnonymous),

@@ -1,12 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { swapService } from "@/lib/swap-service";
 import { getLiveZecPriceUsd } from "@/lib/server-price";
-import { rateLimit, getClientIp } from "@/lib/rate-limit";
+import { rateLimitDistributed, getClientIp } from "@/lib/rate-limit";
 
 export async function POST(req: NextRequest) {
   try {
     const ip = getClientIp(req);
-    const rl = rateLimit(`swap_quote_${ip}`, { limit: 20, windowMs: 60000 });
+    const rl = await rateLimitDistributed(`swap_quote_${ip}`, { limit: 20, windowMs: 60000 });
     if (!rl.success) {
       return NextResponse.json(
         { error: `RATE_LIMIT_EXCEEDED: Too many quote requests. Please retry in ${rl.resetSeconds}s.` },

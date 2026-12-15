@@ -6,7 +6,7 @@ import { PaymentLink, IPaymentLink } from "@/models/PaymentLink";
 import { generateValidZcashAddress, validateZcashAddress, zallet, ALLOW_PAYMENT_SIMULATION, ZCASH_NETWORK } from "@/lib/zcash";
 const ACTIVE_NETWORK: "mainnet" | "testnet" = ZCASH_NETWORK === "testnet" ? "testnet" : "mainnet";
 import { deriveTipEscrowKeypair, deriveTransparentEscrowKey } from "@/lib/escrow/tip-escrow-keys";
-import { checkPayoutCircuitBreaker } from "@/lib/escrow/circuit-breaker";
+import { checkPayoutCircuitBreaker, checkPayoutCircuitBreakerDistributed } from "@/lib/escrow/circuit-breaker";
 import crypto from "crypto";
 
 // In-memory persistent fallback store for development when MongoDB is offline
@@ -558,7 +558,7 @@ export const dbService = {
     }
 
     const netPayoutZec = Math.round((tipDoc.amountZec - MINING_FEE_ZEC) * 100000000) / 100000000;
-    checkPayoutCircuitBreaker(netPayoutZec);
+    await checkPayoutCircuitBreakerDistributed(netPayoutZec);
 
     // Dispatch Payout directly from the Tip's Unique Escrow Address
     try {

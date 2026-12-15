@@ -85,6 +85,9 @@ export async function POST(req: NextRequest) {
     let verificationMethod: "zip321_tx_proof" | "signature_proof" = "zip321_tx_proof";
 
     // Proof Path A: Valid secp256k1 signature over server-issued challengeMessage
+    // STRICT KEY BINDING (SEC-02): publicKeyHex MUST cryptographically derive to the exact
+    // transparent P2PKH address being bound. Never accept an arbitrary unrelated public key
+    // or falsely accept a secp256k1 signature as proof of an Orchard-only Unified Address.
     if (
       hasActiveChallenge &&
       serverNonce &&
@@ -94,16 +97,43 @@ export async function POST(req: NextRequest) {
       /^[0-9a-fA-F]{66}$/.test(publicKeyHex.trim())
     ) {
       try {
-        const challengeMessage = `VeilX ZNS Bind: ${resolved.displayName} | ${user.xUserId} | ${serverNonce}`;
-        const msgHash = crypto.createHash("sha256").update(challengeMessage, "utf8").digest();
-        const sigValid = secp256k1.verify(
-          Buffer.from(signatureHex.trim(), "hex"),
-          msgHash,
-          Buffer.from(publicKeyHex.trim(), "hex")
-        );
-        if (sigValid) {
-          hasCryptographicProof = true;
-          verificationMethod = "signature_proof";
+        const pubBytes = Buffer.from(publicKeyHex.trim(), "hex");
+        const sha = crypto.createHash("sha256").update(pubBytes).digest();
+        const pubHash160 = crypto.createHash("ripemd160").update(sha).digest();
+
+        // Derive canonical Base58Check P2PKH address from publicKeyHex and compare to resolved.address
+        const isMainnetAddr = resolved.address.startsWith("t1");
+        const isTestnetAddr = resolved.address.startsWith("tm");
+        let pubKeyMatchesResolvedAddress = false;
+        if (isMainnetAddr || isTestnetAddr) {
+          const prefix = isTestnetAddr ? Buffer.from([0x1d, 0x25]) : Buffer.from([0x1c, 0xb8]);
+          const payload = Buffer.concat([prefix, pubHash160]);
+          const c1 = crypto.createHash("sha256").update(payload).digest();
+          const c2 = crypto.createHash("sha256").update(c1).digest();
+          const full = Buffer.concat([payload, c2.subarray(0, 4)]);
+          const ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+          let num = BigInt("0x" + full.toString("hex"));
+          let b58 = "";
+          while (num > 0n) {
+            b58 = ALPHABET[Number(num % 58n)] + b58;
+            num /= 58n;
+          }
+          for (let i = 0; i < full.length && full[i] === 0; i++) b58 = "1" + b58;
+          pubKeyMatchesResolvedAddress = b58 === resolved.address;
+        }
+
+        if (pubKeyMatchesResolvedAddress) {
+          const challengeMessage = `VeilX ZNS Bind: ${resolved.displayName} | ${user.xUserId} | ${serverNonce}`;
+          const msgHash = crypto.createHash("sha256").update(challengeMessage, "utf8").digest();
+          const sigValid = secp256k1.verify(
+            Buffer.from(signatureHex.trim(), "hex"),
+            msgHash,
+            pubBytes
+          );
+          if (sigValid) {
+            hasCryptographicProof = true;
+            verificationMethod = "signature_proof";
+          }
         }
       } catch {
         hasCryptographicProof = false;
@@ -111,6 +141,10 @@ export async function POST(req: NextRequest) {
     }
 
     // Proof Path B: Confirmed on-chain Zcash registration transaction ID
+    // STRICT TX BINDING (SEC-02):
+    // 1. Must not be replayed across another VeilX account.
+    // 2. If ZNS resolver provides canonical registration txid (`resolved.txid`), MUST match it.
+    // 3. Transaction must have >= 1 confirmation and blocktime >= challenge creation time.
     if (
       !hasCryptographicProof &&
       hasActiveChallenge &&
@@ -118,10 +152,24 @@ export async function POST(req: NextRequest) {
       /^[0-9a-fA-F]{64}$/.test(registrationTxid.trim())
     ) {
       try {
-        const rawTx = await zallet.call<any>("getrawtransaction", [registrationTxid.trim(), 1]);
-        if (rawTx && (rawTx.confirmations || 0) >= 1) {
-          hasCryptographicProof = true;
-          verificationMethod = "zip321_tx_proof";
+        const cleanTxid = registrationTxid.trim().toLowerCase();
+        const replayed = await User.findOne({
+          znsLastTxid: cleanTxid,
+          xUserId: { $ne: user.xUserId },
+        }).lean();
+
+        const matchesResolverTxid = !resolved.txid || resolved.txid.toLowerCase() === cleanTxid;
+        if (!replayed && matchesResolverTxid) {
+          const rawTx = await zallet.call<any>("getrawtransaction", [cleanTxid, 1]);
+          const challengeCreatedAtSec = dbUser.znsChallengeExpiresAt
+            ? Math.floor((new Date(dbUser.znsChallengeExpiresAt).getTime() - 60 * 60 * 1000) / 1000)
+            : 0;
+          const txTime = Number(rawTx?.blocktime || rawTx?.time || 0);
+          const minedAfterChallenge = !txTime || txTime >= challengeCreatedAtSec - 300;
+          if (rawTx && (rawTx.confirmations || 0) >= 1 && minedAfterChallenge) {
+            hasCryptographicProof = true;
+            verificationMethod = "zip321_tx_proof";
+          }
         }
       } catch {
         hasCryptographicProof = false;

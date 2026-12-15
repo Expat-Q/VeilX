@@ -307,6 +307,62 @@ export function ClaimModal({
     }
 
     try {
+      // 0. Optional Async Durable Claim Queue (SEC-08) when background worker is enabled
+      const useAsyncQueue =
+        process.env.NEXT_PUBLIC_USE_ASYNC_CLAIM_QUEUE === "true" &&
+        !tip.slug &&
+        tip.type !== "request" &&
+        !tip.id?.startsWith("req_");
+
+      if (useAsyncQueue) {
+        setClaimState("PREPARING");
+        setProverPercent(20);
+        setProverMessage("Queueing durable payout intent...");
+        const enqRes = await fetch("/api/claims/enqueue", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            entityType: "tip",
+            entityId: tip.id,
+            destinationAddress: recipientAddress.trim(),
+            idempotencyKey: `claim_${tip.id}`,
+          }),
+        });
+        const enqData = await enqRes.json().catch(() => ({}));
+        if (enqRes.ok && enqData.success && enqData.intent?.intentId) {
+          const intentId = enqData.intent.intentId;
+          setClaimState("FINALIZING");
+          setProverPercent(50);
+          setProverMessage("Payout queued. Waiting for Zcash broadcast & confirmation...");
+
+          for (let attempt = 0; attempt < 30; attempt++) {
+            await new Promise((r) => setTimeout(r, 2000));
+            const stRes = await fetch(`/api/claims/status/${encodeURIComponent(intentId)}`);
+            const stData = await stRes.json().catch(() => ({}));
+            const st = stData?.intent?.status;
+            if (st === "PROCESSING") {
+              setProverPercent(70);
+              setProverMessage("Worker constructing and signing Zcash payout...");
+            } else if (st === "BROADCASTED" || st === "CONFIRMING" || st === "CONFIRMED") {
+              setProverPercent(100);
+              setOutflowTxid(stData.intent.broadcastTxid || "Broadcasted");
+              setClaimState("SUCCESS");
+              if (onClaimSuccess) onClaimSuccess(tip.id);
+              return;
+            } else if (st === "FAILED_RECOVERABLE" || st === "DEAD_LETTER") {
+              throw new Error(stData?.intent?.lastError || "Payout intent failed. Funds remain safe in escrow.");
+            }
+          }
+          // Still processing in background — show safe handoff without failing
+          setProverPercent(100);
+          setPayoutOpid(intentId);
+          setOutflowTxid("Queued — Confirming on Zcash");
+          setClaimState("SUCCESS");
+          if (onClaimSuccess) onClaimSuccess(tip.id);
+          return;
+        }
+      }
+
       // 1. Direct Instant Escrow Disbursement (Sub-second settlement)
       setClaimState("PREPARING");
       setProverPercent(35);

@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { dbService } from "@/lib/db-service";
 import { getCurrentUser } from "@/lib/auth";
 import { validateZcashAddress, ZCASH_NETWORK } from "@/lib/zcash";
-import { rateLimit, getClientIp } from "@/lib/rate-limit";
+import { rateLimitDistributed, getClientIp } from "@/lib/rate-limit";
 import { isZnsNameFormat, resolveUserBoundZnsPayoutAddress } from "@/lib/zns";
 
 export const maxDuration = 120; // Allow sufficient time for sequential individual proof/disbursement sweep
@@ -17,7 +17,7 @@ export const maxDuration = 120; // Allow sufficient time for sequential individu
 export async function POST(req: NextRequest) {
   try {
     const ip = getClientIp(req);
-    const rl = rateLimit(`claim_all_${ip}`, { limit: 10, windowMs: 60000 });
+    const rl = await rateLimitDistributed(`claim_all_${ip}`, { limit: 10, windowMs: 60000 });
     if (!rl.success) {
       return NextResponse.json(
         { error: `RATE_LIMIT_EXCEEDED: Too many claim requests. Please retry in ${rl.resetSeconds}s.` },

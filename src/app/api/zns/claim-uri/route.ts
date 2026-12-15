@@ -4,7 +4,7 @@ import { getCurrentUser } from "@/lib/auth";
 import { connectToDatabase } from "@/lib/mongodb";
 import { User } from "@/models/User";
 import { buildZnsClaimUri, resolveZnsName } from "@/lib/zns";
-import { rateLimit, getClientIp } from "@/lib/rate-limit";
+import { rateLimitDistributed, getClientIp } from "@/lib/rate-limit";
 
 export async function POST(req: NextRequest) {
   try {
@@ -17,7 +17,7 @@ export async function POST(req: NextRequest) {
     }
 
     const ip = getClientIp(req);
-    const rl = rateLimit(`zns_claim_${user.xUserId}_${ip}`, { limit: 15, windowMs: 60000 });
+    const rl = await rateLimitDistributed(`zns_claim_${user.xUserId}_${ip}`, { limit: 15, windowMs: 60000 });
     if (!rl.success) {
       return NextResponse.json(
         { error: `RATE_LIMIT_EXCEEDED: Too many claim attempts. Retry in ${rl.resetSeconds}s.` },

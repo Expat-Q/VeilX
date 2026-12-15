@@ -53,7 +53,11 @@ export async function isPayoutsHaltedDistributed(): Promise<boolean> {
       return halted;
     }
   } catch {
-    // Fall back to local state if MongoDB is offline
+    // Fail closed in production when shared emergency halt state cannot be verified (SEC-03)
+    if (process.env.NODE_ENV === "production") {
+      console.error("[SECURITY_AUDIT] Failed to verify shared emergency halt state in MongoDB; failing closed.");
+      return true;
+    }
   }
   return isPayoutsHalted();
 }

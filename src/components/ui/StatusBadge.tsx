@@ -1,7 +1,16 @@
 import React from "react";
 import { cn } from "@/lib/utils";
 
-export type TipBadgeStatus = "PENDING" | "FUNDING_DETECTED" | "FUNDED" | "CLAIMING" | "CLAIMED" | "CANCELLED" | "PENDING_VERIFICATION";
+export type TipBadgeStatus =
+  | "PENDING"
+  | "FUNDING_DETECTED"
+  | "FUNDED"
+  | "CLAIMING"
+  | "BROADCASTED"
+  | "CONFIRMING"
+  | "CLAIMED"
+  | "CANCELLED"
+  | "PENDING_VERIFICATION";
 
 export interface StatusBadgeProps {
   status: TipBadgeStatus | string;
@@ -32,6 +41,16 @@ export function StatusBadge({ status, className, customLabel }: StatusBadgeProps
       label: "Claiming...",
       styles: "bg-gold-50 text-gold-900 border-gold-200/80 animate-pulse",
       dot: "bg-gold-500",
+    },
+    BROADCASTED: {
+      label: "Broadcasted",
+      styles: "bg-sky-50 text-sky-900 border-sky-200/80 animate-pulse",
+      dot: "bg-sky-500",
+    },
+    CONFIRMING: {
+      label: "Confirming on Zcash...",
+      styles: "bg-sky-50 text-sky-900 border-sky-200/80 animate-pulse",
+      dot: "bg-sky-500",
     },
     PENDING_VERIFICATION: {
       label: "Syncing Escrow...",
