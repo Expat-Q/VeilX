@@ -102,8 +102,9 @@ export async function POST(req: NextRequest) {
       itemExpectedAmount = tip.amountZec;
       memoText = tip.memo || `VeilX Shielded Tip Claim #${tipId}`;
 
-      // Deterministic per-tip escrow address
-      const escrowKey = deriveTipEscrowKeypair(tipId);
+      // Deterministic per-tip escrow address (respects active ZCASH_NETWORK — SEC-02)
+      const activeNet = ZCASH_NETWORK === "testnet" ? "testnet" : "mainnet";
+      const escrowKey = deriveTipEscrowKeypair(tipId, activeNet);
       escrowAddress = tip.transparentDepositAddress || tip.escrowDepositAddress || escrowKey.address;
     } else if (paylinkSlug) {
       itemType = "paylink";
@@ -131,7 +132,24 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      destinationAddress = destinationAddress || paylink.recipientShieldedUa;
+      // Prevent leaking merchant's recipientShieldedUa to unauthenticated callers (DISC-01)
+      if (!destinationAddress) {
+        const authedUser = await getCurrentUser().catch(() => null);
+        const isCreator = Boolean(
+          authedUser &&
+            ((paylink.creatorXUserId && paylink.creatorXUserId === authedUser.xUserId) ||
+              (paylink.creatorUsername &&
+                authedUser.xUsername &&
+                paylink.creatorUsername.toLowerCase() === authedUser.xUsername.toLowerCase()))
+        );
+        if (!isCreator) {
+          return NextResponse.json<PcztPrepareResponse>(
+            { success: false, error: "Authentication or explicit merchant destination address is required." },
+            { status: 401 }
+          );
+        }
+        destinationAddress = paylink.recipientShieldedUa;
+      }
       if (destinationAddress !== paylink.recipientShieldedUa) {
         return NextResponse.json<PcztPrepareResponse>(
           { success: false, error: "Destination address must match the merchant payout address." },
@@ -143,7 +161,8 @@ export async function POST(req: NextRequest) {
       itemExpectedAmount = paylink.amountZec;
       memoText = `VeilX PayLink Settlement ${paylinkSlug}`;
 
-      const escrowKey = deriveTipEscrowKeypair(paylinkSlug);
+      const activeNet = ZCASH_NETWORK === "testnet" ? "testnet" : "mainnet";
+      const escrowKey = deriveTipEscrowKeypair(paylinkSlug, activeNet);
       escrowAddress = paylink.escrowDepositAddress || paylink.transparentDepositAddress || escrowKey.address;
     } else if (requestId) {
       itemType = "request";
@@ -171,7 +190,24 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      destinationAddress = destinationAddress || request.recipientShieldedUa;
+      // Prevent leaking requester's recipientShieldedUa to unauthenticated callers (DISC-01)
+      if (!destinationAddress) {
+        const authedUser = await getCurrentUser().catch(() => null);
+        const isRequester = Boolean(
+          authedUser &&
+            ((request.requesterXUserId && request.requesterXUserId === authedUser.xUserId) ||
+              (request.requesterUsername &&
+                authedUser.xUsername &&
+                request.requesterUsername.toLowerCase() === authedUser.xUsername.toLowerCase()))
+        );
+        if (!isRequester) {
+          return NextResponse.json<PcztPrepareResponse>(
+            { success: false, error: "Authentication or explicit requester destination address is required." },
+            { status: 401 }
+          );
+        }
+        destinationAddress = request.recipientShieldedUa;
+      }
       if (destinationAddress !== request.recipientShieldedUa) {
         return NextResponse.json<PcztPrepareResponse>(
           { success: false, error: "Destination address must match the requester payout address." },
@@ -183,7 +219,8 @@ export async function POST(req: NextRequest) {
       itemExpectedAmount = request.amountZec;
       memoText = `VeilX Payment Request #${requestId}`;
 
-      const escrowKey = deriveTipEscrowKeypair(requestId);
+      const activeNet = ZCASH_NETWORK === "testnet" ? "testnet" : "mainnet";
+      const escrowKey = deriveTipEscrowKeypair(requestId, activeNet);
       escrowAddress = request.escrowDepositAddress || request.transparentDepositAddress || escrowKey.address;
     }
 

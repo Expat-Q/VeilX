@@ -60,9 +60,10 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 1. zip321_claim: User initiated a claim from VeilX for this exact name & UA, and on-chain resolution now matches
-    // 2. wallet_match: User connected their Zcash wallet (e.g. Noir) and its address matches resolved.address
-    const cleanWalletAddr = typeof walletAddress === "string" ? walletAddress.trim() : "";
+    // Ownership verification (SEC-05):
+    // Require server-issued challenge from VeilX (/api/zns/claim-uri) whose pending UA matches
+    // the on-chain resolved address. Bare client-supplied walletAddress equality is disabled
+    // because resolved.address is publicly readable via GET /api/zns/check.
     const pendingUa = dbUser.znsChallengeNonce || dbUser.defaultShieldedAddress;
     const matchesPendingClaim = Boolean(
       dbUser.znsChallengeTarget === resolved.displayName &&
@@ -70,22 +71,18 @@ export async function POST(req: NextRequest) {
         dbUser.znsChallengeExpiresAt &&
         new Date(dbUser.znsChallengeExpiresAt).getTime() > Date.now()
     );
-    const matchesConnectedWallet = Boolean(
-      method !== "zip321_claim" && cleanWalletAddr && cleanWalletAddr === resolved.address
-    );
 
-    if (!matchesConnectedWallet && !matchesPendingClaim) {
+    if (!matchesPendingClaim) {
       return NextResponse.json(
         {
           error:
-            "OWNERSHIP_VERIFICATION_REQUIRED: To prevent binding someone else's name, connect your Zcash wallet (Noir) matching the name's Unified Address or complete a claim initiated from VeilX.",
+            "OWNERSHIP_VERIFICATION_REQUIRED: To prevent binding someone else's Zcash Name, initiate a claim challenge from VeilX first so your ownership can be verified on-chain.",
         },
         { status: 403 }
       );
     }
 
-    const verificationMethod =
-      method === "zip321_claim" || matchesPendingClaim ? "zip321_claim" : "wallet_match";
+    const verificationMethod = "zip321_claim";
 
     const updated = await User.findOneAndUpdate(
       { xUserId: user.xUserId },

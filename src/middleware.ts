@@ -14,10 +14,11 @@ export function middleware(request: NextRequest) {
     response.headers.set("Strict-Transport-Security", "max-age=63072000; includeSubDomains; preload");
   }
 
-  // 3. Content Security Policy (defense against XSS, clickjacking, code injection)
+  // 3. Content Security Policy (SEC-11: use 'wasm-unsafe-eval' instead of broad 'unsafe-eval')
   const cspHeader = [
     "default-src 'self'",
-    "script-src 'self' 'unsafe-eval' 'unsafe-inline'",
+    "script-src 'self' 'wasm-unsafe-eval' 'unsafe-inline'",
+    "worker-src 'self' blob:",
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: https: pbs.twimg.com abs.twimg.com unavatar.io",
     "font-src 'self' data:",

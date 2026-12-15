@@ -148,12 +148,22 @@ pub fn build_v5_shielding_transaction(
         arr
     };
 
-    let total_in: u64 = utxos.iter().map(|u| u.amount_zatoshis).sum();
+    let total_in: u64 = utxos
+        .iter()
+        .try_fold(0u64, |acc, u| acc.checked_add(u.amount_zatoshis))
+        .ok_or_else(|| "Input amount overflow".to_string())?;
     // Standard ZIP-317 fee: 1 transparent input + 2 Orchard actions = 10,000 zats
     let fee = 10_000u64;
 
     if total_in <= fee {
         return Err(format!("Insufficient input {} to cover fee {}", total_in, fee));
+    }
+
+    if amount_zatoshis > total_in - fee {
+        return Err(format!(
+            "Insufficient input {} to cover requested amount {} + fee {}",
+            total_in, amount_zatoshis, fee
+        ));
     }
 
     // Pure shielding invariant: zero transparent outputs. All net funds (total_in - fee)
@@ -497,20 +507,26 @@ pub fn build_and_sign_v5_transaction(
     };
     let to_script = p2pkh_script(&to_hash160);
 
-    let total_in: u64 = utxos.iter().map(|u| u.amount_zatoshis).sum();
+    let total_in: u64 = utxos
+        .iter()
+        .try_fold(0u64, |acc, u| acc.checked_add(u.amount_zatoshis))
+        .ok_or_else(|| "Input amount overflow".to_string())?;
     let fee = crate::fees::calculate_zip317_fee(utxos.len(), 2);
+    let required = amount_zatoshis
+        .checked_add(fee)
+        .ok_or_else(|| "Required amount + fee overflow".to_string())?;
 
-    if total_in < amount_zatoshis + fee {
+    if total_in < required {
         return Err(format!(
             "Insufficient funds: inputs total {} zats, required {} zats (amount: {}, fee: {})",
             total_in,
-            amount_zatoshis + fee,
+            required,
             amount_zatoshis,
             fee
         ));
     }
 
-    let change_amount = total_in - (amount_zatoshis + fee);
+    let change_amount = total_in - required;
     let expiry_height = current_block_height + 40;
     let lock_time = 0u32;
 

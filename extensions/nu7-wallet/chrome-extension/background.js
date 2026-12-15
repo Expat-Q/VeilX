@@ -241,6 +241,18 @@ if (chrome.windows && chrome.windows.onRemoved) {
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message) return false;
 
+  // Enforce extension-only origin for all privileged internal messages (DISC-10)
+  if (message.type && message.type !== "VEILX_RPC") {
+    const isExtensionOrigin =
+      sender.id === chrome.runtime.id &&
+      !sender.tab &&
+      (!sender.url || sender.url.startsWith(`chrome-extension://${chrome.runtime.id}/`));
+    if (!isExtensionOrigin) {
+      sendResponse({ error: "FORBIDDEN: Privileged wallet messages cannot be called from web tabs." });
+      return true;
+    }
+  }
+
   // Session Vault Management from Popup
   if (message.type === "VEILX_SESSION_UNLOCK") {
     activeSessionVault = message.vault;
@@ -542,6 +554,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       }
 
       case "zcash_getAddresses": {
+        if (!origin || !authorizedOrigins.has(origin)) {
+          throw new Error("UNAUTHORIZED_ORIGIN: Please connect your wallet via zcash_connect first.");
+        }
         return {
           transparent: state.address,
           shielded: state.unifiedAddress || state.address,
@@ -550,6 +565,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       }
 
       case "zcash_getBalance": {
+        if (!origin || !authorizedOrigins.has(origin)) {
+          throw new Error("UNAUTHORIZED_ORIGIN: Please connect your wallet via zcash_connect first.");
+        }
         let confirmedZec = 0;
         try {
           const res = await fetch(
@@ -567,12 +585,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         }
 
         let shieldedZec = 0;
-        if (vault) {
-          if (typeof vault.shieldedBalance === "number" && vault.shieldedBalance > 0) {
-            shieldedZec = vault.shieldedBalance;
-          } else if (vault.shieldedClaims && vault.shieldedClaims.length > 0) {
-            shieldedZec = vault.shieldedClaims.reduce((acc, c) => acc + (Number(c.amount) || 0), 0);
-          }
+        if (vault && typeof vault.shieldedBalance === "number" && vault.shieldedBalance > 0) {
+          shieldedZec = vault.shieldedBalance;
         }
 
         const totalZec = confirmedZec + shieldedZec;
@@ -643,7 +657,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             amountZatoshis: amountZatoshis.toString(),
           });
 
-          // Record in vault transaction history
+          // Record in separate non-secret history key so encrypted veilxVault is never overwritten with plaintext (SEC-07)
           if (!vault.transactions) vault.transactions = [];
           vault.transactions.unshift({
             txid: res.txid,
@@ -653,7 +667,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             timestamp: Date.now(),
             status: "broadcasted",
           });
-          await new Promise((r) => chrome.storage.local.set({ veilxVault: vault }, r));
+          await new Promise((r) => chrome.storage.local.set({ veilxDappTxHistory: vault.transactions }, r));
 
           return res.txid;
         }
@@ -754,7 +768,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             blockHeight: currentHeight,
             status: "broadcasted",
           });
-          await new Promise((r) => chrome.storage.local.set({ veilxVault: vault }, r));
+          await new Promise((r) => chrome.storage.local.set({ veilxDappTxHistory: vault.transactions }, r));
 
           return confirmedTxId;
         }

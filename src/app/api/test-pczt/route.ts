@@ -3,6 +3,7 @@ import { exec } from "child_process";
 import { promisify } from "util";
 import path from "path";
 import fs from "fs";
+import crypto from "crypto";
 
 const execAsync = promisify(exec);
 
@@ -23,7 +24,12 @@ export async function POST(req: NextRequest) {
   const expectedSecret = process.env.ADMIN_API_SECRET;
 
   if (expectedSecret) {
-    if (!adminSecret || adminSecret !== expectedSecret) {
+    const providedBuf = Buffer.from(adminSecret || "", "utf8");
+    const expectedBuf = Buffer.from(expectedSecret, "utf8");
+    const isMatch =
+      providedBuf.length === expectedBuf.length &&
+      crypto.timingSafeEqual(providedBuf, expectedBuf);
+    if (!adminSecret || !isMatch) {
       return NextResponse.json(
         { error: "Unauthorized: Invalid or missing admin secret" },
         { status: 401 }

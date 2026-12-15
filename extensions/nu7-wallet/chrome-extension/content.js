@@ -28,7 +28,7 @@
           result: response?.result,
           error: lastErr ? lastErr.message : response?.error,
         },
-        "*"
+        window.location.origin
       );
     });
   });

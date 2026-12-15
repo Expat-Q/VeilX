@@ -91,6 +91,7 @@ export async function POST(req: NextRequest) {
         );
       }
 
+      const lockNow = new Date();
       itemDoc = await db.collection("tips").findOneAndUpdate(
         {
           _id: new ObjectId(tipId),
@@ -99,7 +100,10 @@ export async function POST(req: NextRequest) {
         {
           $set: {
             status: "CLAIMING",
-            claimAttemptAt: new Date(),
+            claimLockId: `pczt_${crypto.randomUUID()}`,
+            claimAttemptAt: lockNow,
+            payoutSubmittedAt: lockNow,
+            updatedAt: lockNow,
           },
         },
         { returnDocument: "after" }
@@ -291,8 +295,9 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 4. Derive Deterministic Escrow Keypair for this entity
-    const escrowKey = deriveTipEscrowKeypair(entityId);
+    // 4. Derive Deterministic Escrow Keypair for this entity (SEC-02)
+    const activeNet = ZCASH_NETWORK === "testnet" ? "testnet" : "mainnet";
+    const escrowKey = deriveTipEscrowKeypair(entityId, activeNet);
     const escrowAddress = itemDoc.transparentDepositAddress || itemDoc.escrowDepositAddress || escrowKey.address;
     const escrowPrivateKey = escrowKey.privateKeyHex;
 
@@ -347,7 +352,8 @@ export async function POST(req: NextRequest) {
     const networkConfig = getNetworkConfig();
     const consensusBranchId = networkConfig.consensusBranchId;
     const chainInfo = await zalletClient.getBlockchainInfo().catch(() => ({ blocks: 3520000 }));
-    const expiryHeight = body.expiryHeight || (chainInfo.blocks + 50);
+    // Always compute expiryHeight server-side (ignore client-supplied expiryHeight — SEC-06)
+    const expiryHeight = chainInfo.blocks + 50;
 
     let rawTxHex = "";
 

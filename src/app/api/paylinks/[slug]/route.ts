@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { dbService } from "@/lib/db-service";
 import { getCurrentUser } from "@/lib/auth";
-import { zallet } from "@/lib/zcash";
+import { zallet, ZCASH_NETWORK } from "@/lib/zcash";
 import { deriveTipEscrowKeypair } from "@/lib/escrow/tip-escrow-keys";
 
 export async function GET(
@@ -18,7 +18,8 @@ export async function GET(
     }
 
     // 1. Autonomous Inflow Detection: If paylink is UNPAID, check per-paylink transparent escrow UTXOs
-    const paylinkEscrowKey = deriveTipEscrowKeypair(paylink.slug, "mainnet");
+    const activeNet = ZCASH_NETWORK === "testnet" ? "testnet" : "mainnet";
+    const paylinkEscrowKey = deriveTipEscrowKeypair(paylink.slug, activeNet);
     const activeTransparentVault = paylinkEscrowKey.address;
     if (paylink.status === "UNPAID" && activeTransparentVault) {
       try {

@@ -55,9 +55,12 @@ export function privateKeyHexToZcashAddress(
  * @param network Target network ('mainnet' or 'testnet')
  * @returns { address: string, privateKeyHex: string }
  */
+const DEFAULT_ZCASH_NET: "mainnet" | "testnet" =
+  process.env.NEXT_PUBLIC_ZCASH_NETWORK === "testnet" ? "testnet" : "mainnet";
+
 export function deriveTipEscrowKeypair(
   entityId: string,
-  network: "mainnet" | "testnet" = "mainnet"
+  network: "mainnet" | "testnet" = DEFAULT_ZCASH_NET
 ): {
   address: string;
   privateKeyHex: string;

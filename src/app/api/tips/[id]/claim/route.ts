@@ -3,6 +3,7 @@ import { dbService } from "@/lib/db-service";
 import { getCurrentUser } from "@/lib/auth";
 import { validateZcashAddress, ZCASH_NETWORK } from "@/lib/zcash";
 import { isZnsNameFormat, resolveUserBoundZnsPayoutAddress } from "@/lib/zns";
+import { rateLimit, getClientIp } from "@/lib/rate-limit";
 
 export const maxDuration = 60; // 60 seconds for zero-knowledge proof generation and on-chain broadcast
 
@@ -16,12 +17,20 @@ export async function POST(
       return NextResponse.json({ error: "Tip ID is required." }, { status: 400 });
     }
 
-    // 1. Enforce Authenticated 𝕏 Session
+    // 1. Enforce Authenticated 𝕏 Session & Rate Limit (SEC-10)
     const user = await getCurrentUser();
     if (!user || !user.xUserId) {
       return NextResponse.json(
         { error: "Authentication required: Please sign in with your 𝕏 account to claim tips." },
         { status: 401 }
+      );
+    }
+
+    const rl = rateLimit(`tip_claim_${user.xUserId}_${getClientIp(req)}`, { limit: 15, windowMs: 60000 });
+    if (!rl.success) {
+      return NextResponse.json(
+        { error: `RATE_LIMIT_EXCEEDED: Too many claim requests. Please retry in ${rl.resetSeconds}s.` },
+        { status: 429 }
       );
     }
 

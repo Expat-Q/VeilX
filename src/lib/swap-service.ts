@@ -339,34 +339,13 @@ export const swapService = {
       return { order, tip, pending: false };
     }
 
-    // 3. Platform EVM Vault settlement flow:
-    if (orderId.startsWith("veilx_") && evmTxHash) {
-      const cleanTxid = evmTxHash.startsWith("0x") ? evmTxHash.slice(2) : evmTxHash;
-      let tip = null;
-      if (order.tipId) {
-        tip = await dbService.confirmTipFunding(order.tipId, cleanTxid);
-      }
-      order.status = "SETTLED";
-      order.settlementZecTxid = cleanTxid;
-      swapOrders.set(orderId, order);
-      connectToDatabase()
-        .then(() =>
-          SwapOrderModel.updateOne(
-            { orderId },
-            {
-              $set: {
-                status: "SETTLED",
-                settlementZecTxid: cleanTxid,
-                depositTxHash: evmTxHash,
-              },
-            }
-          )
-        )
-        .catch(() => {});
-      return { order, tip, pending: false };
+    // 3. Live solver production flow (unverified veilx_* EVM hash shortcut removed for DISC-02)
+    if (orderId.startsWith("veilx_")) {
+      throw new Error(
+        "UNVERIFIED_SWAP_SETTLEMENT: Direct EVM hash settlement without solver/Zcash confirmation is disabled in production."
+      );
     }
 
-    // 4. Live SideShift production flow:
     const solverStatus = await fetchSolverOrderStatus(orderId);
     if (solverStatus.status === "settled" && solverStatus.settleTxHash) {
       let tip = null;

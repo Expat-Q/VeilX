@@ -10,8 +10,8 @@ export async function GET(req: NextRequest) {
   // Determine dynamic callback URL matching Render deployment or local dev
   const host = req.headers.get("x-forwarded-host") || req.headers.get("host") || "";
   let dynamicCallback: string | undefined = undefined;
-  if (host.includes("localhost") || host.includes("127.0.0.1")) {
-    dynamicCallback = `http://${host}/api/auth/callback/twitter`;
+  if (/^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(host.trim())) {
+    dynamicCallback = `http://${host.trim()}/api/auth/callback/twitter`;
   } else if (host.includes("www.veilxapp.xyz")) {
     dynamicCallback = "https://www.veilxapp.xyz/api/auth/callback/twitter";
   } else if (host.includes("veilxapp.xyz")) {

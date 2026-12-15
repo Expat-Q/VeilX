@@ -71,21 +71,20 @@ export function rateLimit(key: string, options: RateLimitOptions = {}): RateLimi
 }
 
 export function getClientIp(req: NextRequest): string {
-  const vercelIp = req.headers.get("x-vercel-forwarded-for");
-  if (vercelIp) {
-    return vercelIp.split(",")[0].trim();
-  }
-  const cfIp = req.headers.get("cf-connecting-ip");
-  if (cfIp) {
-    return cfIp.trim();
+  // Prefer rightmost proxy-appended IP in X-Forwarded-For to prevent client header spoofing (SEC-10)
+  const forwarded = req.headers.get("x-forwarded-for");
+  if (forwarded) {
+    const hops = forwarded
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (hops.length > 0) {
+      return hops[hops.length - 1];
+    }
   }
   const realIp = req.headers.get("x-real-ip");
   if (realIp) {
     return realIp.trim();
-  }
-  const forwarded = req.headers.get("x-forwarded-for");
-  if (forwarded) {
-    return forwarded.split(",")[0].trim();
   }
   return "127.0.0.1";
 }

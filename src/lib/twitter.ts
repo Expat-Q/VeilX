@@ -195,9 +195,9 @@ export async function lookupTwitterUser(username: string) {
     }
   }
 
-  // 3. Fallback: Clean avatar & handle resolver
+  // 3. Fallback: Clean avatar & handle resolver (never synthesize fake numeric IDs — SEC-01)
   return {
-    xUserId: `14829${Math.abs(cleanHandle.split("").reduce((a, b) => (a << 5) - a + b.charCodeAt(0), 0))}`,
+    xUserId: `unresolved:${cleanHandle}`,
     name: cleanHandle.charAt(0).toUpperCase() + cleanHandle.slice(1),
     username: cleanHandle,
     bio: undefined,

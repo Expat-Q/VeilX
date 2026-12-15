@@ -210,8 +210,9 @@ export function ClaimModal({
     (tip as any)?.txid ||
     null;
 
+  const activeZcashNetwork = process.env.NEXT_PUBLIC_ZCASH_NETWORK === "testnet" ? "testnet" : "mainnet";
   const addressValidation = recipientAddress.trim()
-    ? validateZcashAddressFull(recipientAddress.trim(), "mainnet")
+    ? validateZcashAddressFull(recipientAddress.trim(), activeZcashNetwork)
     : null;
 
   const handleResetState = () => {

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { dbService } from "@/lib/db-service";
 import { getCurrentUser } from "@/lib/auth";
-import { zallet } from "@/lib/zcash";
+import { zallet, ZCASH_NETWORK } from "@/lib/zcash";
 import { deriveTipEscrowKeypair } from "@/lib/escrow/tip-escrow-keys";
 
 export async function GET(
@@ -18,7 +18,8 @@ export async function GET(
     }
 
     // 1. Autonomous Inflow Detection: If request is PENDING, check per-request transparent escrow UTXOs
-    const reqEscrowKey = deriveTipEscrowKeypair((request._id || request.id).toString(), "mainnet");
+    const activeNet = ZCASH_NETWORK === "testnet" ? "testnet" : "mainnet";
+    const reqEscrowKey = deriveTipEscrowKeypair((request._id || request.id).toString(), activeNet);
     const activeTransparentVault = reqEscrowKey.address;
     if (request.status === "PENDING" && activeTransparentVault) {
       try {

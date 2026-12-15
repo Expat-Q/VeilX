@@ -3,7 +3,8 @@ import mongoose from "mongoose";
 import { Tip, ITip } from "@/models/Tip";
 import { PaymentRequest, IPaymentRequest } from "@/models/PaymentRequest";
 import { PaymentLink, IPaymentLink } from "@/models/PaymentLink";
-import { generateValidZcashAddress, validateZcashAddress, zallet, ALLOW_PAYMENT_SIMULATION } from "@/lib/zcash";
+import { generateValidZcashAddress, validateZcashAddress, zallet, ALLOW_PAYMENT_SIMULATION, ZCASH_NETWORK } from "@/lib/zcash";
+const ACTIVE_NETWORK: "mainnet" | "testnet" = ZCASH_NETWORK === "testnet" ? "testnet" : "mainnet";
 import { deriveTipEscrowKeypair, deriveTransparentEscrowKey } from "@/lib/escrow/tip-escrow-keys";
 import { checkPayoutCircuitBreaker } from "@/lib/escrow/circuit-breaker";
 import crypto from "crypto";
@@ -309,7 +310,7 @@ export const dbService = {
     memo?: string;
   }) {
     const tipId = new mongoose.Types.ObjectId().toString();
-    const { address: tipTransparentEscrow } = deriveTipEscrowKeypair(tipId, "mainnet");
+    const { address: tipTransparentEscrow } = deriveTipEscrowKeypair(tipId, ACTIVE_NETWORK);
     const amountZats = Math.round(params.amountZec * 100000000);
 
     const tipPayload: any = {
@@ -519,10 +520,11 @@ export const dbService = {
     }
 
     const netPayoutZec = Math.round((tipDoc.amountZec - MINING_FEE_ZEC) * 100000000) / 100000000;
+    checkPayoutCircuitBreaker(netPayoutZec);
 
     // Dispatch Payout directly from the Tip's Unique Escrow Address
     try {
-      const tipKey = deriveTipEscrowKeypair(tipId, "mainnet");
+      const tipKey = deriveTipEscrowKeypair(tipId, ACTIVE_NETWORK);
       const tipEscrowAddr = tipDoc.transparentDepositAddress || tipDoc.escrowDepositAddress || tipKey.address;
 
       const payoutResult = await zallet.sendShieldedPayout(
@@ -1517,7 +1519,7 @@ export const dbService = {
     }
 
     const reqId = new mongoose.Types.ObjectId().toString();
-    const { address: transparentEscrow } = deriveTipEscrowKeypair(reqId, "mainnet");
+    const { address: transparentEscrow } = deriveTipEscrowKeypair(reqId, ACTIVE_NETWORK);
 
     const payload = {
       _id: reqId,
@@ -1709,7 +1711,7 @@ export const dbService = {
     }
 
     const slug = `inv_${crypto.randomBytes(4).toString("hex")}`;
-    const { address: transparentEscrow } = deriveTipEscrowKeypair(slug, "mainnet");
+    const { address: transparentEscrow } = deriveTipEscrowKeypair(slug, ACTIVE_NETWORK);
 
     const payload = {
       creatorUserId: params.creatorUserId,
@@ -2147,7 +2149,7 @@ export const dbService = {
     }
 
     // 2. Verify that the payer's transaction has at least 1 confirmation
-    const paylinkKey = deriveTipEscrowKeypair(slug, "mainnet");
+    const paylinkKey = deriveTipEscrowKeypair(slug, ACTIVE_NETWORK);
     const escrowAddr = link.escrowDepositAddress || link.transparentDepositAddress || paylinkKey.address;
 
     let payableAmountZec = link.amountZec;
@@ -2279,7 +2281,7 @@ export const dbService = {
     }
 
     // 2. Verify that the payer's transaction has at least 1 confirmation
-    const reqKey = deriveTipEscrowKeypair(id, "mainnet");
+    const reqKey = deriveTipEscrowKeypair(id, ACTIVE_NETWORK);
     const escrowAddr = request.escrowDepositAddress || request.transparentDepositAddress || reqKey.address;
 
     let payableAmountZec = request.amountZec;

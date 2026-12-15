@@ -459,8 +459,14 @@ pub fn build_and_prove_orchard_spend(
             .map_err(|e| format!("Failed to add recipient output: {:?}", e))?;
     }
 
-    // 3. Add change output (if remaining change > 0)
-    if let (Some(change_bytes), true) = (change_address_bytes, change_zatoshis > 0) {
+    // 3. Add change output (if remaining change > 0) — fail closed instead of burning change (DISC-08)
+    if change_zatoshis > 0 {
+        let change_bytes = change_address_bytes.ok_or_else(|| {
+            format!(
+                "CHANGE_ADDRESS_REQUIRED: Refusing to burn {} zats of change as miner fee without a change address.",
+                change_zatoshis
+            )
+        })?;
         let change_addr = Option::from(Address::from_raw_address_bytes(change_bytes))
             .ok_or("Invalid change Address")?;
 

@@ -17,9 +17,13 @@ function getSubtleCrypto(): SubtleCrypto {
 /**
  * Derive an AES-GCM-256 key from a user password using PBKDF2-HMAC-SHA256 (100,000 iterations).
  */
+export const DEFAULT_PBKDF2_ITERATIONS = 600000;
+const LEGACY_PBKDF2_ITERATIONS = 100000;
+
 export async function deriveVaultEncryptionKey(
   password: string,
-  salt: Uint8Array
+  salt: Uint8Array,
+  iterations: number = DEFAULT_PBKDF2_ITERATIONS
 ): Promise<CryptoKey> {
   const subtle = getSubtleCrypto();
   const enc = new TextEncoder();
@@ -35,7 +39,7 @@ export async function deriveVaultEncryptionKey(
     {
       name: "PBKDF2",
       salt,
-      iterations: 100000,
+      iterations,
       hash: "SHA-256",
     },
     keyMaterial,
@@ -52,14 +56,14 @@ export async function encryptVault(
   vaultPlaintext: any,
   password: string
 ): Promise<EncryptedVaultEnvelope> {
-  if (!password || password.length < 4) {
-    throw new Error("Password must be at least 4 characters long.");
+  if (!password || password.length < 8) {
+    throw new Error("Password must be at least 8 characters long.");
   }
 
   const subtle = getSubtleCrypto();
   const salt = randomBytes(16);
   const iv = randomBytes(12);
-  const key = await deriveVaultEncryptionKey(password, salt);
+  const key = await deriveVaultEncryptionKey(password, salt, DEFAULT_PBKDF2_ITERATIONS);
 
   const enc = new TextEncoder();
   const plaintextBytes = enc.encode(JSON.stringify(vaultPlaintext));
@@ -72,11 +76,12 @@ export async function encryptVault(
   return {
     version: 2,
     isEncrypted: true,
+    iterations: DEFAULT_PBKDF2_ITERATIONS,
     saltHex: bytesToHex(salt),
     ivHex: bytesToHex(iv),
     ciphertextHex: bytesToHex(new Uint8Array(ciphertextBuffer)),
     lastUpdated: Date.now(),
-  };
+  } as EncryptedVaultEnvelope;
 }
 
 /**
@@ -94,7 +99,11 @@ export async function decryptVault<T = any>(
   const salt = hexToBytes(envelope.saltHex);
   const iv = hexToBytes(envelope.ivHex);
   const ciphertext = hexToBytes(envelope.ciphertextHex);
-  const key = await deriveVaultEncryptionKey(password, salt);
+  const iterations =
+    typeof (envelope as any).iterations === "number" && (envelope as any).iterations >= 100000
+      ? (envelope as any).iterations
+      : LEGACY_PBKDF2_ITERATIONS;
+  const key = await deriveVaultEncryptionKey(password, salt, iterations);
 
   try {
     const decryptedBuffer = await subtle.decrypt(
