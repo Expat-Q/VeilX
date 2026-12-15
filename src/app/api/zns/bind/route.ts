@@ -1,9 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
+import crypto from "crypto";
+import { secp256k1 } from "@noble/curves/secp256k1";
 import { getCurrentUser } from "@/lib/auth";
 import { connectToDatabase } from "@/lib/mongodb";
 import { User } from "@/models/User";
 import { resolveZnsName } from "@/lib/zns";
-import { rateLimit, getClientIp } from "@/lib/rate-limit";
+import { zallet } from "@/lib/zcash";
+import { rateLimitDistributed, getClientIp } from "@/lib/rate-limit";
 
 export async function POST(req: NextRequest) {
   try {
@@ -16,7 +19,7 @@ export async function POST(req: NextRequest) {
     }
 
     const ip = getClientIp(req);
-    const rl = rateLimit(`zns_bind_${user.xUserId}_${ip}`, { limit: 15, windowMs: 60000 });
+    const rl = await rateLimitDistributed(`zns_bind_${user.xUserId}_${ip}`, { limit: 15, windowMs: 60000 });
     if (!rl.success) {
       return NextResponse.json(
         { error: `RATE_LIMIT_EXCEEDED: Too many bind attempts. Retry in ${rl.resetSeconds}s.` },
@@ -25,7 +28,7 @@ export async function POST(req: NextRequest) {
     }
 
     const body = await req.json().catch(() => ({}));
-    const { name, walletAddress, method } = body;
+    const { name, registrationTxid, signatureHex, publicKeyHex } = body;
 
     if (typeof name !== "string" || !name.trim()) {
       return NextResponse.json({ error: "Zcash Name is required." }, { status: 400 });
@@ -60,29 +63,80 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Ownership verification (SEC-05):
-    // Require server-issued challenge from VeilX (/api/zns/claim-uri) whose pending UA matches
-    // the on-chain resolved address. Bare client-supplied walletAddress equality is disabled
-    // because resolved.address is publicly readable via GET /api/zns/check.
-    const pendingUa = dbUser.znsChallengeNonce || dbUser.defaultShieldedAddress;
-    const matchesPendingClaim = Boolean(
+    // Ownership verification (SEC-05 Round 2):
+    // 1. Must match an active, unexpired server-issued challenge from /api/zns/claim-uri
+    //    (never fall back to dbUser.defaultShieldedAddress).
+    // 2. Must additionally supply independent cryptographic proof: either a confirmed on-chain
+    //    registrationTxid OR a valid secp256k1 signature over the server challengeMessage.
+    const rawChallenge = typeof dbUser.znsChallengeNonce === "string" ? dbUser.znsChallengeNonce : "";
+    const [pendingUa, serverNonce] = rawChallenge.includes("::")
+      ? rawChallenge.split("::")
+      : [rawChallenge, ""];
+
+    const hasActiveChallenge = Boolean(
       dbUser.znsChallengeTarget === resolved.displayName &&
+        pendingUa &&
         pendingUa === resolved.address &&
         dbUser.znsChallengeExpiresAt &&
         new Date(dbUser.znsChallengeExpiresAt).getTime() > Date.now()
     );
 
-    if (!matchesPendingClaim) {
+    let hasCryptographicProof = false;
+    let verificationMethod: "zip321_tx_proof" | "signature_proof" = "zip321_tx_proof";
+
+    // Proof Path A: Valid secp256k1 signature over server-issued challengeMessage
+    if (
+      hasActiveChallenge &&
+      serverNonce &&
+      typeof signatureHex === "string" &&
+      typeof publicKeyHex === "string" &&
+      /^[0-9a-fA-F]{128,144}$/.test(signatureHex.trim()) &&
+      /^[0-9a-fA-F]{66}$/.test(publicKeyHex.trim())
+    ) {
+      try {
+        const challengeMessage = `VeilX ZNS Bind: ${resolved.displayName} | ${user.xUserId} | ${serverNonce}`;
+        const msgHash = crypto.createHash("sha256").update(challengeMessage, "utf8").digest();
+        const sigValid = secp256k1.verify(
+          Buffer.from(signatureHex.trim(), "hex"),
+          msgHash,
+          Buffer.from(publicKeyHex.trim(), "hex")
+        );
+        if (sigValid) {
+          hasCryptographicProof = true;
+          verificationMethod = "signature_proof";
+        }
+      } catch {
+        hasCryptographicProof = false;
+      }
+    }
+
+    // Proof Path B: Confirmed on-chain Zcash registration transaction ID
+    if (
+      !hasCryptographicProof &&
+      hasActiveChallenge &&
+      typeof registrationTxid === "string" &&
+      /^[0-9a-fA-F]{64}$/.test(registrationTxid.trim())
+    ) {
+      try {
+        const rawTx = await zallet.call<any>("getrawtransaction", [registrationTxid.trim(), 1]);
+        if (rawTx && (rawTx.confirmations || 0) >= 1) {
+          hasCryptographicProof = true;
+          verificationMethod = "zip321_tx_proof";
+        }
+      } catch {
+        hasCryptographicProof = false;
+      }
+    }
+
+    if (!hasActiveChallenge || !hasCryptographicProof) {
       return NextResponse.json(
         {
           error:
-            "OWNERSHIP_VERIFICATION_REQUIRED: To prevent binding someone else's Zcash Name, initiate a claim challenge from VeilX first so your ownership can be verified on-chain.",
+            "OWNERSHIP_VERIFICATION_REQUIRED: Binding requires an active VeilX claim challenge plus either a confirmed registrationTxid or a cryptographic wallet signature over the challenge nonce.",
         },
         { status: 403 }
       );
     }
-
-    const verificationMethod = "zip321_claim";
 
     const updated = await User.findOneAndUpdate(
       { xUserId: user.xUserId },

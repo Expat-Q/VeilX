@@ -84,24 +84,50 @@ async function isTxidAlreadyUsed(txid: string, excludeId?: string): Promise<bool
   return false;
 }
 
+/**
+ * Verifies whether a tip's isolated transparent escrow UTXO is still unspent on-chain.
+ * Prevents timeout-based lock releases from racing an already-broadcasted transaction.
+ */
+async function verifyEscrowUtxoUnspent(
+  tipId: string,
+  tip: {
+    transparentDepositAddress?: string;
+    escrowDepositAddress?: string;
+    fundingTxid?: string;
+    claimTxid?: string;
+    amountZats?: number;
+    amountZec?: number;
+  }
+): Promise<"UNSPENT" | "SPENT" | "UNKNOWN"> {
+  if (tip.claimTxid) return "SPENT";
+  if (ALLOW_PAYMENT_SIMULATION || process.env.NODE_ENV === "test") {
+    return "UNSPENT";
+  }
+  try {
+    const escrowAddr =
+      tip.transparentDepositAddress ||
+      tip.escrowDepositAddress ||
+      deriveTipEscrowKeypair(tipId, ACTIVE_NETWORK).address;
+    const utxos = await zallet.getEscrowUtxos(escrowAddr, tip.fundingTxid);
+    const requiredZats = BigInt(tip.amountZats || Math.round((tip.amountZec || 0) * 1e8));
+    const totalZats = utxos.reduce((acc, u) => acc + BigInt(u.satoshis || 0), 0n);
+    if (utxos.length > 0 && totalZats >= requiredZats) {
+      return "UNSPENT";
+    }
+    return "SPENT";
+  } catch {
+    return "UNKNOWN";
+  }
+}
+
 export const dbService = {
   // --- TIPS ---
   async getTips(username?: string, userId?: string, includeUnfunded = false) {
     try {
       await connectToDatabase();
 
-      // Auto-heal stale unbroadcasted claims older than 5 mins
-      const staleThreshold = new Date(Date.now() - 90 * 1000);
-      await Tip.updateMany(
-        {
-          status: { $in: ["CLAIMING", "PENDING_VERIFICATION"] },
-          payoutOpid: { $exists: false },
-          payoutSubmittedAt: { $lt: staleThreshold },
-        },
-        {
-          $set: { status: "FUNDED", claimLockId: undefined, payoutError: undefined },
-        }
-      ).catch(() => {});
+      // NOTE: Read queries must never mutate financial claim locks blindly on timeout.
+      // Stale claims are reconciled only via explicit on-chain UTXO verification in claimTip / reconcileClaim.
 
       const filter: any = {};
       if (!includeUnfunded) {
@@ -425,15 +451,27 @@ export const dbService = {
         const lockedAt = tip.payoutSubmittedAt
           ? new Date(tip.payoutSubmittedAt).getTime()
           : (tip.updatedAt ? new Date(tip.updatedAt).getTime() : 0);
-        const isStale = !tip.payoutOpid && (Date.now() - lockedAt > CLAIM_GRACE_PERIOD_MS);
+        const isStale = !tip.payoutOpid && !tip.claimTxid && (Date.now() - lockedAt > CLAIM_GRACE_PERIOD_MS);
 
         if (isStale) {
-          const healed = await Tip.findByIdAndUpdate(
-            tipId,
-            { $set: { status: "FUNDED", claimLockId: undefined, payoutError: undefined } },
-            { new: true }
-          );
-          if (healed) tip = healed;
+          const utxoState = await verifyEscrowUtxoUnspent(tipId, tip);
+          if (utxoState === "UNSPENT") {
+            const healed = await Tip.findOneAndUpdate(
+              {
+                _id: tipId,
+                status: { $in: ["CLAIMING", "PENDING_VERIFICATION"] },
+                payoutOpid: { $exists: false },
+                claimTxid: { $exists: false },
+              },
+              { $set: { status: "FUNDED", claimLockId: undefined, payoutError: undefined } },
+              { new: true }
+            );
+            if (healed) tip = healed;
+          } else {
+            throw new Error(
+              "TIP_CLAIM_IN_PROGRESS: Previous payout attempt could not be confirmed unspent on-chain. Refusing unsafe lock release."
+            );
+          }
         } else {
           throw new Error("TIP_CLAIM_IN_PROGRESS: A claim for this tip is currently being processed or pending verification.");
         }
@@ -801,21 +839,39 @@ export const dbService = {
         return { status: tip.status, message: "Claim still in-flight within proof generation grace period", tip };
       }
 
-      // Truly stale/interrupted before dispatch - roll back to FUNDED
+      // Only roll back to FUNDED if on-chain RPC positively confirms the escrow UTXO is still unspent
+      const utxoState = await verifyEscrowUtxoUnspent(tipId, tip);
+      if (utxoState !== "UNSPENT") {
+        return {
+          status: tip.status,
+          message:
+            utxoState === "SPENT"
+              ? "Escrow UTXO appears spent on-chain; keeping locked in PENDING_VERIFICATION for safety."
+              : "Unable to verify escrow UTXO state via RPC; refusing timeout-only unlock.",
+          tip,
+        };
+      }
+
+      // Confirmed unspent on-chain - atomically roll back to FUNDED
       if (isMongo) {
-        const updated = await Tip.findByIdAndUpdate(
-          tipId,
-          { $set: { status: "FUNDED", claimLockId: undefined, payoutError: "Interrupted before dispatch (timed out)" } },
+        const updated = await Tip.findOneAndUpdate(
+          {
+            _id: tipId,
+            status: { $in: ["CLAIMING", "PENDING_VERIFICATION"] },
+            payoutOpid: { $exists: false },
+            claimTxid: { $exists: false },
+          },
+          { $set: { status: "FUNDED", claimLockId: undefined, payoutError: "Verified unspent on-chain after timeout" } },
           { new: true }
         ).lean();
-        return { status: "FUNDED", message: "Rolled back to FUNDED due to missing opid after grace period", tip: updated };
+        return { status: "FUNDED", message: "Verified unspent on-chain and rolled back to FUNDED", tip: updated || tip };
       } else {
         const inMemIndex = memoryStore.tips.findIndex((t) => t._id === tipId || t.id === tipId);
         if (inMemIndex !== -1) {
           memoryStore.tips[inMemIndex].status = "FUNDED";
           memoryStore.tips[inMemIndex].claimLockId = undefined;
-          memoryStore.tips[inMemIndex].payoutError = "Interrupted before dispatch (timed out)";
-          return { status: "FUNDED", message: "Rolled back to FUNDED due to missing opid after grace period", tip: memoryStore.tips[inMemIndex] };
+          memoryStore.tips[inMemIndex].payoutError = "Verified unspent on-chain after timeout";
+          return { status: "FUNDED", message: "Verified unspent on-chain and rolled back to FUNDED", tip: memoryStore.tips[inMemIndex] };
         }
       }
     }

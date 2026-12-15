@@ -1,4 +1,5 @@
 import { NextRequest } from "next/server";
+import { connectToDatabase } from "@/lib/mongodb";
 
 interface RateLimitRecord {
   timestamps: number[];
@@ -68,6 +69,66 @@ export function rateLimit(key: string, options: RateLimitOptions = {}): RateLimi
     remaining: limit - record.timestamps.length,
     resetSeconds: Math.ceil(windowMs / 1000),
   };
+}
+
+let rateLimitIndexEnsured = false;
+
+/**
+ * Distributed MongoDB-backed fixed-window rate limiter (SEC-10).
+ * Persists across Render restarts and multiple instances; falls back cleanly to in-memory Map
+ * only when MongoDB is unavailable (e.g. offline unit tests).
+ */
+export async function rateLimitDistributed(
+  key: string,
+  options: RateLimitOptions = {}
+): Promise<RateLimitResult> {
+  const limit = options.limit || 30;
+  const windowMs = options.windowMs || 60000;
+  const now = Date.now();
+  const bucket = Math.floor(now / windowMs);
+  const docId = `${key}:${bucket}`;
+  const expiresAt = new Date((bucket + 1) * windowMs + 5000);
+  const resetSeconds = Math.max(1, Math.ceil(((bucket + 1) * windowMs - now) / 1000));
+
+  try {
+    const conn = await connectToDatabase();
+    const db = conn.connection.db;
+    if (!db) return rateLimit(key, options);
+    const col = db.collection("rate_limits");
+
+    if (!rateLimitIndexEnsured) {
+      rateLimitIndexEnsured = true;
+      col.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }).catch(() => {});
+    }
+
+    const updated = await col.findOneAndUpdate(
+      { _id: docId as any },
+      {
+        $inc: { count: 1 },
+        $setOnInsert: { key, expiresAt, createdAt: new Date(now) },
+      },
+      { upsert: true, returnDocument: "after" }
+    );
+
+    const count = Number(updated?.count || 1);
+    if (count > limit) {
+      return {
+        success: false,
+        limit,
+        remaining: 0,
+        resetSeconds,
+      };
+    }
+
+    return {
+      success: true,
+      limit,
+      remaining: Math.max(0, limit - count),
+      resetSeconds,
+    };
+  } catch {
+    return rateLimit(key, options);
+  }
 }
 
 export function getClientIp(req: NextRequest): string {

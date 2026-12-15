@@ -4,6 +4,8 @@ import { pbkdf2 } from "@noble/hashes/pbkdf2";
 import { sha512 } from "@noble/hashes/sha512";
 import { sha256 } from "@noble/hashes/sha256";
 import { bytesToHex, hexToBytes, randomBytes } from "@noble/hashes/utils";
+import { generateMnemonic, validateMnemonic } from "@scure/bip39";
+import { wordlist as ENGLISH_WORDLIST } from "@scure/bip39/wordlists/english";
 import { ADDRESS_PREFIXES, NU7_BRANCH_ID } from "./constants.ts";
 import { privateKeyToWIF, publicKeyToZcashAddress, wifToPrivateKey } from "./address.ts";
 import {
@@ -16,54 +18,29 @@ import type { DerivedAccount, WalletVault, ZcashNetwork } from "../types.ts";
 const SECP256K1_N = secp256k1.CURVE.n;
 
 /**
- * Compact 256-word deterministic wordlist for human-readable seed phrases when offline,
- * while also accepting any standard 12/24-word BIP-39 mnemonic phrase via PBKDF2-HMAC-SHA512.
- */
-const DETERMINISTIC_WORDS = [
-  "abandon", "ability", "able", "about", "above", "absent", "absorb", "abstract",
-  "absurd", "abuse", "access", "accident", "account", "accuse", "achieve", "acid",
-  "acoustic", "acquire", "across", "act", "action", "actor", "actress", "actual",
-  "adapt", "add", "addict", "address", "adjust", "admit", "adult", "advance",
-  "advice", "aerobic", "affair", "afford", "afraid", "again", "age", "agent",
-  "agree", "ahead", "aim", "air", "airport", "aisle", "alarm", "album",
-  "alcohol", "alert", "alien", "all", "alley", "allow", "almost", "alone",
-  "alpha", "already", "also", "alter", "always", "amateur", "amazing", "among",
-  "amount", "amused", "analyst", "anchor", "ancient", "anger", "angle", "angry",
-  "animal", "ankle", "announce", "annual", "another", "answer", "antenna", "antique",
-  "anxiety", "any", "apart", "apology", "appear", "apple", "approve", "april",
-  "arch", "arctic", "area", "arena", "argue", "arm", "armed", "armor",
-  "army", "around", "arrange", "arrest", "arrive", "arrow", "art", "artefact",
-  "artist", "artwork", "ask", "aspect", "assault", "asset", "assist", "assume",
-  "asthma", "athlete", "atom", "attack", "attend", "attitude", "attract", "auction",
-  "audit", "august", "aunt", "author", "auto", "autumn", "average", "avocado",
-  "avoid", "awake", "aware", "away", "awesome", "awful", "awkward", "axis",
-  "baby", "bachelor", "bacon", "badge", "bag", "balance", "balcony", "ball",
-  "bamboo", "banana", "banner", "bar", "barely", "bargain", "barrel", "base",
-  "basic", "basket", "battle", "beach", "bean", "beauty", "because", "become",
-  "beef", "before", "begin", "behave", "behind", "believe", "below", "belt",
-  "bench", "benefit", "best", "betray", "better", "between", "beyond", "bicycle",
-  "bid", "bike", "bind", "biology", "bird", "birth", "bitter", "black",
-  "blade", "blame", "blanket", "blast", "bleak", "bless", "blind", "blood",
-  "blossom", "blouse", "blue", "blur", "blush", "board", "boat", "body",
-  "boil", "bomb", "bone", "bonus", "book", "boost", "border", "boring",
-  "borrow", "boss", "bottom", "bounce", "box", "boy", "bracket", "brain",
-  "brand", "brass", "brave", "bread", "breeze", "brick", "bridge", "brief",
-  "bright", "bring", "brisk", "broccoli", "broken", "bronze", "broom", "brother",
-  "brown", "brush", "bubble", "buddy", "budget", "buffalo", "build", "bulb",
-  "bulk", "bullet", "bundle", "bunker", "burden", "burger", "burst", "bus",
-  "business", "busy", "butter", "buyer", "buzz", "cabbage", "cabin", "cable",
-];
-
-/**
- * Generate a 24-word mnemonic phrase from cryptographic entropy
+ * Generate a standard BIP-39 24-word mnemonic phrase (256-bit entropy, 2048-word English wordlist, SHA-256 checksum).
+ * Compatible with Zashi, YWallet, Zingo, and VeilX Chrome extension (SEC-04).
  */
 export function generateMnemonic24(): string {
-  const entropy = randomBytes(24);
-  const words: string[] = [];
-  for (let i = 0; i < 24; i++) {
-    words.push(DETERMINISTIC_WORDS[entropy[i]]);
+  return generateMnemonic(ENGLISH_WORDLIST, 256);
+}
+
+/**
+ * Validate a BIP-39 mnemonic phrase.
+ * Set `allowLegacyChecksum: true` only when recovering pre-migration legacy CLI phrases.
+ */
+export function validateMnemonicPhrase(
+  mnemonic: string,
+  options: { allowLegacyChecksum?: boolean } = {}
+): boolean {
+  const normalized = (mnemonic || "").trim().toLowerCase().replace(/\s+/g, " ");
+  if (!normalized) return false;
+  if (validateMnemonic(normalized, ENGLISH_WORDLIST)) return true;
+  if (options.allowLegacyChecksum) {
+    const words = normalized.split(" ");
+    return (words.length === 12 || words.length === 24) && words.every((w) => ENGLISH_WORDLIST.includes(w));
   }
-  return words.join(" ");
+  return false;
 }
 
 /**

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { dbService } from "@/lib/db-service";
 import { getCurrentUser } from "@/lib/auth";
-import { rateLimit, getClientIp } from "@/lib/rate-limit";
+import { rateLimitDistributed, getClientIp } from "@/lib/rate-limit";
 
 export async function POST(
   req: NextRequest,
@@ -21,7 +21,7 @@ export async function POST(
       );
     }
 
-    const rl = rateLimit(`retry_request_${user.xUserId || getClientIp(req)}`, { limit: 10, windowMs: 60000 });
+    const rl = await rateLimitDistributed(`retry_request_${user.xUserId || getClientIp(req)}`, { limit: 10, windowMs: 60000 });
     if (!rl.success) {
       return NextResponse.json(
         { error: `RATE_LIMIT_EXCEEDED: Too many retry attempts. Please retry in ${rl.resetSeconds}s.` },

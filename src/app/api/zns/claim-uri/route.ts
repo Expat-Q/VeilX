@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import crypto from "crypto";
 import { getCurrentUser } from "@/lib/auth";
 import { connectToDatabase } from "@/lib/mongodb";
 import { User } from "@/models/User";
@@ -50,14 +51,17 @@ export async function POST(req: NextRequest) {
       recipientUa: recipientUa.trim(),
     });
 
-    // Record pending claim target & UA in challenge fields (do not overwrite defaultShieldedAddress until confirmed)
+    // Record server-generated random challenge nonce bound to (user.xUserId, name, recipientUa)
+    const challengeNonce = crypto.randomBytes(16).toString("hex");
+    const challengeMessage = `VeilX ZNS Bind: ${claim.displayName} | ${user.xUserId} | ${challengeNonce}`;
+
     await connectToDatabase();
     await User.findOneAndUpdate(
       { xUserId: user.xUserId },
       {
         $set: {
           znsChallengeTarget: claim.displayName,
-          znsChallengeNonce: recipientUa.trim(),
+          znsChallengeNonce: `${recipientUa.trim()}::${challengeNonce}`,
           znsChallengeExpiresAt: new Date(Date.now() + 60 * 60 * 1000),
         },
       }
@@ -66,6 +70,8 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({
       success: true,
       ...claim,
+      challengeNonce,
+      challengeMessage,
     });
   } catch (error: any) {
     const msg = error?.message || "Failed to generate ZNS claim URI";
