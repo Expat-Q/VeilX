@@ -121,8 +121,8 @@ pub fn resolve_consensus_branch_id(network: &str, explicit_branch: Option<u32>) 
         return id;
     }
     match network.to_lowercase().as_str() {
-        "mainnet" => MAINNET_NU7_BRANCH_ID,
-        _ => TESTNET_NU7_BRANCH_ID,
+        "mainnet" => crate::transaction::MAINNET_NU8_BRANCH_ID,
+        _ => crate::transaction::TESTNET_NU8_BRANCH_ID,
     }
 }
 

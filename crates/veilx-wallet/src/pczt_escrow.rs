@@ -312,8 +312,13 @@ pub fn server_sign_and_finalize_pczt(
     params_val: JsValue,
     escrow_sk_hex: &str,
     expiry_height: u32,
-    _consensus_branch_id: u32,
+    consensus_branch_id: u32,
 ) -> Result<JsValue, JsValue> {
+    let effective_branch_id = if consensus_branch_id == 0 {
+        0x42e13092 // NU8 default (ZIP 280)
+    } else {
+        consensus_branch_id
+    };
     let params: CreateEscrowPcztParams = serde_wasm_bindgen::from_value(params_val)
         .map_err(|e| JsValue::from_str(&format!("Invalid params: {}", e)))?;
 
@@ -353,7 +358,7 @@ pub fn server_sign_and_finalize_pczt(
         .into();
 
     let canonical_sighash = compute_canonical_v6_sighash(
-        0x77190ad9,
+        effective_branch_id,
         expiry_height,
         ironwood_comm,
     );
@@ -386,7 +391,7 @@ pub fn server_sign_and_finalize_pczt(
     let mut raw = Vec::new();
     raw.extend_from_slice(&0x80000006u32.to_le_bytes()); // overwintered + v6
     raw.extend_from_slice(&0xd884b698u32.to_le_bytes()); // versionGroupId
-    raw.extend_from_slice(&0x77190ad9u32.to_le_bytes()); // consensus_branch_id (NU7)
+    raw.extend_from_slice(&effective_branch_id.to_le_bytes()); // consensus_branch_id (NU7/NU8 height-aware)
     raw.extend_from_slice(&0u32.to_le_bytes()); // lockTime
     raw.extend_from_slice(&expiry_height.to_le_bytes());
     raw.push(0x00); // transparent inputs (0)

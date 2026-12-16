@@ -55,6 +55,16 @@ export async function POST(
       }
     }
 
+    if (targetAddress.startsWith("zs1") || targetAddress.startsWith("ztestsapling1")) {
+      return NextResponse.json(
+        {
+          error:
+            "ZIP-219: New deposits to legacy Sapling (zs1/ztestsapling1) addresses are disabled for NU8. Please use a Unified Address (u1/zu1 or utest1/zutest1).",
+        },
+        { status: 400 }
+      );
+    }
+
     if (!validateZcashAddress(targetAddress, ZCASH_NETWORK)) {
       return NextResponse.json(
         { error: `Invalid Zcash address for network '${ZCASH_NETWORK}': Must be a valid shielded or transparent address.` },

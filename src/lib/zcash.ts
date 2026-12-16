@@ -55,6 +55,30 @@ export const NETWORK_CONFIGS: Record<"mainnet" | "testnet", ZcashNetworkConfig> 
   },
 };
 
+export const NU7_CONSENSUS_BRANCH_ID = 0x77190ad9;
+export const NU8_CONSENSUS_BRANCH_ID = 0x42e13092;
+export const NU8_ACTIVATION_HEIGHT: Record<"mainnet" | "testnet", number> = {
+  mainnet: 3_685_000, // ZIP 280 Mainnet activation (~Dec 17, 2026 03:22 UTC)
+  testnet: 4_726_000, // ZIP 280 Testnet activation (active since Dec 11, 2026)
+};
+
+/**
+ * Returns the active Zcash consensus branch ID for the next mined block at `currentBlockHeight`.
+ * Automatically transitions from NU7 (0x77190ad9) to NU8 (0x42e13092) at the exact ZIP 280 activation boundary.
+ */
+export function getConsensusBranchIdForHeight(
+  currentBlockHeight?: number,
+  network: Network = ZCASH_NETWORK
+): number {
+  const norm: "mainnet" | "testnet" = network === "testnet" ? "testnet" : "mainnet";
+  const activation = NU8_ACTIVATION_HEIGHT[norm];
+  if (typeof currentBlockHeight === "number" && Number.isFinite(currentBlockHeight)) {
+    return currentBlockHeight + 1 >= activation ? NU8_CONSENSUS_BRANCH_ID : NU7_CONSENSUS_BRANCH_ID;
+  }
+  // Testnet NU8 is already active; Mainnet defaults to NU7 until height >= 3,684,999 is observed
+  return norm === "testnet" ? NU8_CONSENSUS_BRANCH_ID : NU7_CONSENSUS_BRANCH_ID;
+}
+
 export function getNetworkConfig(network: Network = ZCASH_NETWORK): ZcashNetworkConfig {
   const norm: "mainnet" | "testnet" = network === "testnet" ? "testnet" : "mainnet";
   return NETWORK_CONFIGS[norm];
@@ -167,7 +191,7 @@ export interface ShieldedV6TransactionParams {
  * Conforms strictly to the canonical Zcash network wire protocol.
  */
 export function serializeV6ShieldedTransaction(params: ShieldedV6TransactionParams): string {
-  const branchId = params.consensusBranchId ?? getNetworkConfig().consensusBranchId;
+  const branchId = params.consensusBranchId ?? getConsensusBranchIdForHeight();
   const chunks: Buffer[] = [];
 
   // 1. Header (4 bytes: v5 + overwintered: ZIP-225)
@@ -280,7 +304,7 @@ export interface ShieldedV5TransactionParams {
  * Features 1 transparent input, exactly 0 transparent outputs, empty sapling, and Orchard action bundle.
  */
 export function serializeV5ShieldingTransaction(params: ShieldedV5TransactionParams): string {
-  const branchId = params.consensusBranchId ?? getNetworkConfig().consensusBranchId;
+  const branchId = params.consensusBranchId ?? getConsensusBranchIdForHeight();
   const chunks: Buffer[] = [];
 
   // 1. Header (4 bytes: v5 + overwintered 0x80000005)
@@ -632,6 +656,27 @@ export class ZalletClient {
   }
 
   /**
+   * Resolves the active consensus branch ID for the next mined block.
+   * Prefers the live node's `getblockchaininfo.consensus.nextblock` (Zebra 8.0.0),
+   * falling back to deterministic height-aware NU7/NU8 selection (ZIP 280).
+   */
+  async getActiveConsensusBranchId(knownBlockHeight?: number): Promise<number> {
+    try {
+      const info = await this.getBlockchainInfo();
+      const nextHex = info?.consensus?.nextblock || info?.consensus?.chaintip;
+      if (typeof nextHex === "string" && /^[0-9a-fA-F]{8}$/.test(nextHex)) {
+        return parseInt(nextHex, 16) >>> 0;
+      }
+      if (typeof info?.blocks === "number" && info.blocks > 0) {
+        return getConsensusBranchIdForHeight(info.blocks, ZCASH_NETWORK);
+      }
+    } catch {
+      // Fall back to deterministic height-based branch ID
+    }
+    return getConsensusBranchIdForHeight(knownBlockHeight, ZCASH_NETWORK);
+  }
+
+  /**
    * Returns the platform escrow transparent vault address
    */
   getEscrowTransparentAddress(): string {
@@ -661,7 +706,13 @@ export class ZalletClient {
   /**
    * Gets Zcash blockchain synchronization state and network info
    */
-  async getBlockchainInfo(): Promise<{ chain: string; blocks: number; verificationprogress: number; synced: boolean }> {
+  async getBlockchainInfo(): Promise<{
+    chain: string;
+    blocks: number;
+    verificationprogress: number;
+    synced: boolean;
+    consensus?: { chaintip?: string; nextblock?: string };
+  }> {
     try {
       const info = await this.call<any>("getblockchaininfo", []);
       return {
@@ -669,6 +720,7 @@ export class ZalletClient {
         blocks: info.blocks || 0,
         verificationprogress: info.verificationprogress || 0,
         synced: (info.verificationprogress || 0) >= 0.999,
+        consensus: info.consensus,
       };
     } catch (e) {
       if (!ALLOW_PAYMENT_SIMULATION) {
@@ -930,7 +982,7 @@ export class ZalletClient {
           }
 
           if (accumulatedZats >= targetZats) {
-            const branchId = getNetworkConfig().consensusBranchId;
+            const branchId = await this.getActiveConsensusBranchId(info.blocks);
             const liveAnchor = await this.getLiveOrchardAnchor().catch((err: any) => {
               console.warn("[Escrow Outflow] Failed to retrieve live Orchard/Ironwood anchor:", err?.message || err);
               return undefined;
@@ -1077,12 +1129,13 @@ export class ZalletClient {
               change_zatoshis: 0n,
               anchor_hex: blockAnchor,
               expiry_height: expiryHeight,
-              consensus_branch_id: getNetworkConfig().consensusBranchId,
+              consensus_branch_id: await this.getActiveConsensusBranchId(info.blocks),
               lock_time: 0,
             });
 
+            const activeBranchId = await this.getActiveConsensusBranchId(info.blocks);
             const rawTxHex = serializeV6ShieldedTransaction({
-              consensusBranchId: getNetworkConfig().consensusBranchId,
+              consensusBranchId: activeBranchId,
               expiryHeight,
               lockTime: 0,
               actions: spendBundle.actions,

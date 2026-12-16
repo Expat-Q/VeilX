@@ -204,6 +204,8 @@ export function validateZcashAddressFull(
   // Quick prefix check for clear testnet addresses when targetNetwork is mainnet
   const isObviousTestnetPrefix =
     clean.startsWith("utest1") ||
+    clean.startsWith("zutest1") ||
+    clean.startsWith("tutest1") ||
     clean.startsWith("tm") ||
     clean.startsWith("t2") ||
     clean.startsWith("ztestsapling1");
@@ -283,33 +285,33 @@ export function validateZcashAddressFull(
     return { isValid: true, network: "testnet", type: "sapling" };
   }
 
-  // 3. Check Unified Addresses Bech32m (u1, utest1)
-  if (clean.startsWith("u1")) {
-    const valid = verifyBech32Encoding(clean, "u", "bech32m");
-    if (!valid) {
-      return { isValid: false, error: "Invalid Unified Address Bech32m checksum" };
-    }
-    if (targetNetwork && targetNetwork !== "mainnet") {
-      return { isValid: false, isNetworkMismatch: true, error: "Mainnet Unified address cannot be used on testnet", network: "mainnet", type: "unified" };
-    }
-    return { isValid: true, network: "mainnet", type: "unified" };
-  }
+  // 3. Check Unified Addresses Bech32m (ZIP 316: u1/utest1; ZIP 316 Rev 2 / NU8: zu1/zutest1, tu1/tutest1)
+  const unifiedPrefixes: Array<{ prefix: string; hrp: string; net: "mainnet" | "testnet" }> = [
+    { prefix: "u1", hrp: "u", net: "mainnet" },
+    { prefix: "zu1", hrp: "zu", net: "mainnet" },
+    { prefix: "tu1", hrp: "tu", net: "mainnet" },
+    { prefix: "utest1", hrp: "utest", net: "testnet" },
+    { prefix: "zutest1", hrp: "zutest", net: "testnet" },
+    { prefix: "tutest1", hrp: "tutest", net: "testnet" },
+  ];
 
-  if (clean.startsWith("utest1")) {
-    const valid = verifyBech32Encoding(clean, "utest", "bech32m");
-    if (targetNetwork && targetNetwork !== "testnet") {
-      return {
-        isValid: false,
-        isNetworkMismatch: true,
-        error: "Testnet Unified address cannot be used on mainnet",
-        network: "testnet",
-        type: "unified",
-      };
+  for (const spec of unifiedPrefixes) {
+    if (clean.startsWith(spec.prefix)) {
+      if (targetNetwork && targetNetwork !== spec.net) {
+        return {
+          isValid: false,
+          isNetworkMismatch: true,
+          error: `${spec.net === "mainnet" ? "Mainnet" : "Testnet"} Unified address cannot be used on ${targetNetwork}`,
+          network: spec.net,
+          type: "unified",
+        };
+      }
+      const valid = verifyBech32Encoding(clean, spec.hrp, "bech32m");
+      if (!valid) {
+        return { isValid: false, error: `Invalid ${spec.net === "mainnet" ? "" : "Testnet "}Unified Address Bech32m checksum` };
+      }
+      return { isValid: true, network: spec.net, type: "unified" };
     }
-    if (!valid) {
-      return { isValid: false, error: "Invalid Testnet Unified Address Bech32m checksum" };
-    }
-    return { isValid: true, network: "testnet", type: "unified" };
   }
 
   // If starts with obvious testnet prefix but failed above:

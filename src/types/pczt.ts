@@ -17,6 +17,7 @@ export interface ShieldingPcztParams {
   memoHex: string; // 1024 hex characters (512 bytes)
   expiryHeight: number;
   network: "mainnet" | "testnet";
+  consensusBranchId?: number; // Height-aware branch ID (NU7: 0x77190ad9, NU8: 0x42e13092)
 }
 
 export interface OrchardActionItem {

@@ -306,13 +306,13 @@ export function recover_outgoing_orchard_output(params_val) {
  * @param {any} params_val
  * @param {string} escrow_sk_hex
  * @param {number} expiry_height
- * @param {number} _consensus_branch_id
+ * @param {number} consensus_branch_id
  * @returns {any}
  */
-export function server_sign_and_finalize_pczt(params_val, escrow_sk_hex, expiry_height, _consensus_branch_id) {
+export function server_sign_and_finalize_pczt(params_val, escrow_sk_hex, expiry_height, consensus_branch_id) {
     const ptr0 = passStringToWasm0(escrow_sk_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.server_sign_and_finalize_pczt(params_val, ptr0, len0, expiry_height, _consensus_branch_id);
+    const ret = wasm.server_sign_and_finalize_pczt(params_val, ptr0, len0, expiry_height, consensus_branch_id);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }

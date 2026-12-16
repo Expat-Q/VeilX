@@ -65,7 +65,7 @@ export function recover_outgoing_orchard_output(params_val: any): any;
  * signs real spend action with platform escrow `ask`, freezes canonical V6 transaction,
  * and returns the consensus raw hex.
  */
-export function server_sign_and_finalize_pczt(params_val: any, escrow_sk_hex: string, expiry_height: number, _consensus_branch_id: number): any;
+export function server_sign_and_finalize_pczt(params_val: any, escrow_sk_hex: string, expiry_height: number, consensus_branch_id: number): any;
 
 export function tree_append_commitments(commitments_hex: string[]): string;
 

@@ -224,7 +224,16 @@ export async function POST(req: NextRequest) {
       escrowAddress = request.escrowDepositAddress || request.transparentDepositAddress || escrowKey.address;
     }
 
-    // 2. Validate destination address
+    // 2. Validate destination address (ZIP 219: block new deposits to deprecated Sapling addresses)
+    if (destinationAddress.startsWith("zs1") || destinationAddress.startsWith("ztestsapling1")) {
+      return NextResponse.json<PcztPrepareResponse>(
+        {
+          success: false,
+          error: "ZIP-219: New deposits to legacy Sapling (zs1/ztestsapling1) addresses are disabled for NU8. Please use a Unified Address (u1/zu1 or utest1/zutest1).",
+        },
+        { status: 400 }
+      );
+    }
     if (!validateZcashAddress(destinationAddress, ZCASH_NETWORK)) {
       return NextResponse.json<PcztPrepareResponse>(
         { success: false, error: `Invalid Zcash address for network '${ZCASH_NETWORK}'` },
@@ -356,9 +365,10 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 6. Network Height & Expiry
-    const chainInfo = await zalletClient.getBlockchainInfo().catch(() => ({ blocks: 3520000 }));
+    // 6. Network Height, NU8-aware Consensus Branch ID & Expiry
+    const chainInfo = await zalletClient.getBlockchainInfo().catch(() => ({ blocks: 3685000 }));
     const expiryHeight = chainInfo.blocks + 50;
+    const consensusBranchId = await zalletClient.getActiveConsensusBranchId(chainInfo.blocks);
 
     // 7. Format 512-byte memo into 1024 hex characters
     const memoBuf = Buffer.alloc(512);
@@ -377,6 +387,7 @@ export async function POST(req: NextRequest) {
       memoHex,
       expiryHeight,
       network: ZCASH_NETWORK === "testnet" ? "testnet" : "mainnet",
+      consensusBranchId,
     };
 
     return NextResponse.json<PcztPrepareResponse>({

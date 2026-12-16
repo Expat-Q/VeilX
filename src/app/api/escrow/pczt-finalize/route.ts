@@ -250,6 +250,18 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    if (destAddress.startsWith("zs1") || destAddress.startsWith("ztestsapling1")) {
+      await rollbackItemState(db, itemType, entityId);
+      return NextResponse.json<PcztFinalizeResponse>(
+        {
+          success: false,
+          error:
+            "ZIP-219: New deposits to legacy Sapling (zs1/ztestsapling1) addresses are disabled for NU8. Please use a Unified Address (u1/zu1 or utest1/zutest1).",
+        },
+        { status: 400 }
+      );
+    }
+
     if (!validateZcashAddress(destAddress, ZCASH_NETWORK)) {
       await rollbackItemState(db, itemType, entityId);
       return NextResponse.json<PcztFinalizeResponse>(
@@ -357,10 +369,9 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 6. Sign Transparent Input & Assemble V5 Shielding Transaction
-    const networkConfig = getNetworkConfig();
-    const consensusBranchId = networkConfig.consensusBranchId;
-    const chainInfo = await zalletClient.getBlockchainInfo().catch(() => ({ blocks: 3520000 }));
+    // 6. Sign Transparent Input & Assemble Shielding Transaction (NU8 height-aware)
+    const chainInfo = await zalletClient.getBlockchainInfo().catch(() => ({ blocks: 3685000 }));
+    const consensusBranchId = await zalletClient.getActiveConsensusBranchId(chainInfo.blocks);
     // Always compute expiryHeight server-side (ignore client-supplied expiryHeight — SEC-06)
     const expiryHeight = chainInfo.blocks + 50;
 
@@ -388,6 +399,7 @@ export async function POST(req: NextRequest) {
       memoHex,
       expiryHeight,
       network: ZCASH_NETWORK === "testnet" ? "testnet" : "mainnet",
+      consensusBranchId,
     };
 
     // Method A: Native WASM engine finalize_shielding_transaction (canonical ZIP-244 BLAKE2b sighash)
