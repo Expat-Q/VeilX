@@ -3,6 +3,8 @@ import { dbService } from "@/lib/db-service";
 import { getCurrentUser } from "@/lib/auth";
 import { lookupTwitterUser } from "@/lib/twitter";
 import { rateLimitDistributed, getClientIp } from "@/lib/rate-limit";
+import { connectToDatabase } from "@/lib/mongodb";
+import { User } from "@/models/User";
 
 export async function GET(req: NextRequest) {
   try {
@@ -55,13 +57,32 @@ export async function POST(req: NextRequest) {
     const cleanUsername = recipientUsername.replace(/^@+/, "").trim();
     let resolvedXUserId: string | undefined;
 
+    // 1. Check MongoDB User collection first (resolves onboarded users with zero external X API calls)
     try {
-      const twitterProfile = await lookupTwitterUser(cleanUsername);
-      if (twitterProfile?.xUserId) {
-        resolvedXUserId = twitterProfile.xUserId;
+      await connectToDatabase();
+      const escapedHandle = cleanUsername.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const existingUser = await User.findOne({
+        xUsername: { $regex: new RegExp(`^${escapedHandle}$`, "i") },
+      })
+        .select("xUserId")
+        .lean();
+      if (existingUser?.xUserId && /^\d+$/.test(existingUser.xUserId)) {
+        resolvedXUserId = existingUser.xUserId;
       }
-    } catch (err) {
-      console.warn("Could not lookup numeric X user ID for recipient:", err);
+    } catch {
+      // Non-fatal: continue to external X lookup
+    }
+
+    // 2. Fallback to external X lookup only when recipient is not yet in MongoDB
+    if (!resolvedXUserId) {
+      try {
+        const twitterProfile = await lookupTwitterUser(cleanUsername);
+        if (twitterProfile?.xUserId) {
+          resolvedXUserId = twitterProfile.xUserId;
+        }
+      } catch (err) {
+        console.warn("Could not lookup numeric X user ID for recipient:", err);
+      }
     }
 
     // SEC-05: In production, require an immutable numeric X user ID for new tips

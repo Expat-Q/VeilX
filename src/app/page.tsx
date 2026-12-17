@@ -134,25 +134,16 @@ export default function Home() {
                 activeHub={activeHub}
                 onSelectHub={setActiveHub}
                 onOpenTip={() => {
-                  if (typeof window !== "undefined" && window.innerWidth >= 1024) {
-                    setActiveHub("send");
-                  } else {
-                    setIsTipOpen(true);
-                  }
+                  setActiveHub("send");
+                  if (typeof window !== "undefined") window.scrollTo({ top: 0, behavior: "smooth" });
                 }}
                 onOpenRequest={() => {
-                  if (typeof window !== "undefined" && window.innerWidth >= 1024) {
-                    setActiveHub("receive");
-                  } else {
-                    setIsRequestOpen(true);
-                  }
+                  setActiveHub("receive");
+                  if (typeof window !== "undefined") window.scrollTo({ top: 0, behavior: "smooth" });
                 }}
                 onOpenPayLink={() => {
-                  if (typeof window !== "undefined" && window.innerWidth >= 1024) {
-                    setActiveHub("receive");
-                  } else {
-                    setIsPayLinkOpen(true);
-                  }
+                  setActiveHub("receive");
+                  if (typeof window !== "undefined") window.scrollTo({ top: 0, behavior: "smooth" });
                 }}
                 onOpenClaim={(tip) => setSelectedClaimTip(tip)}
                 onLogout={handleLogout}
