@@ -3,9 +3,7 @@ import { dbService } from "@/lib/db-service";
 import { getCurrentUser } from "@/lib/auth";
 import { zallet } from "@/lib/zcash";
 import { isZnsNameFormat, resolveUserBoundZnsPayoutAddress } from "@/lib/zns";
-import { connectToDatabase } from "@/lib/mongodb";
-import { User } from "@/models/User";
-import { lookupTwitterUser } from "@/lib/twitter";
+import { resolveXRecipient } from "@/lib/recipient-resolver";
 import { rateLimitDistributed, getClientIp } from "@/lib/rate-limit";
 import { isSameXAccount } from "@/lib/utils";
 
@@ -78,19 +76,21 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    let resolvedTargetXUserId: string | undefined;
-    try {
-      const targetProfile = await lookupTwitterUser(cleanTarget);
-      if (targetProfile?.xUserId) {
-        resolvedTargetXUserId = targetProfile.xUserId;
-      }
-    } catch {
-      // fallback to handle-based snapshot if X API is unavailable
+    const resolvedRecipient = await resolveXRecipient(cleanTarget);
+    const resolvedTargetXUserId = resolvedRecipient?.exists ? resolvedRecipient.xUserId : undefined;
+    if (!resolvedTargetXUserId) {
+      return NextResponse.json(
+        { error: `RECIPIENT_NOT_FOUND: X account @${cleanTarget} does not exist or could not be verified.` },
+        { status: 404 }
+      );
     }
 
+    const canonicalTargetUsername = resolvedRecipient?.username || cleanTarget;
     if (
-      resolvedTargetXUserId &&
-      isSameXAccount({ xUsername: user.xUsername, xUserId: user.xUserId }, { xUsername: cleanTarget, xUserId: resolvedTargetXUserId })
+      isSameXAccount(
+        { xUsername: user.xUsername, xUserId: user.xUserId },
+        { xUsername: canonicalTargetUsername, xUserId: resolvedTargetXUserId }
+      )
     ) {
       return NextResponse.json(
         { error: "You cannot request a payment from yourself." },
@@ -131,7 +131,7 @@ export async function POST(req: NextRequest) {
       requesterUserId: user.userId,
       requesterUsername: user.xUsername,
       targetXUserId: resolvedTargetXUserId,
-      targetUsername: cleanTarget,
+      targetUsername: canonicalTargetUsername,
       amountZec: parsedAmount,
       memo: memo?.trim(),
       recipientShieldedUa: resolvedUa,

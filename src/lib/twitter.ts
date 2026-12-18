@@ -136,12 +136,23 @@ export function upgradeTwitterAvatarUrl(url?: string | null, handle?: string): s
 // Short cooldown timestamp when X API v2 returns 402/429 so searches don't stall on depleted credits
 let twitterApiV2CooldownUntil = 0;
 
+function parseJsonPreservingIds(rawText: string): any {
+  // Quote 15+ digit unquoted "id" numbers before JSON.parse so IEEE 754 floats don't round the last digits
+  const safeJson = rawText.replace(/"id"\s*:\s*(\d{15,})/g, '"id":"$1"');
+  return JSON.parse(safeJson);
+}
+
+export function isResolvedXUserId(id?: string | null): boolean {
+  return Boolean(id && /^\d+$/.test(String(id).trim()));
+}
+
 function parseVxOrFxUser(data: any, cleanHandle: string) {
   if (!data || typeof data !== "object") return null;
   // VxTwitter shape: top-level { id, name, screen_name, description, followers_count, following_count, profile_image_url }
   if (data.screen_name || data.profile_image_url || data.id) {
+    const idStr = data.id_str || data.id;
     return {
-      xUserId: data.id ? String(data.id) : `unresolved:${cleanHandle}`,
+      xUserId: idStr ? String(idStr) : `unresolved:${cleanHandle}`,
       name: data.name || cleanHandle,
       username: data.screen_name || cleanHandle,
       bio: data.description || undefined,
@@ -154,8 +165,9 @@ function parseVxOrFxUser(data: any, cleanHandle: string) {
   // FxTwitter shape: { code: 200, user: { id, name, screen_name, description, avatar_url, followers, following } }
   if (data.code === 200 && data.user) {
     const u = data.user;
+    const idStr = u.id_str || u.id;
     return {
-      xUserId: u.id ? String(u.id) : `unresolved:${cleanHandle}`,
+      xUserId: idStr ? String(idStr) : `unresolved:${cleanHandle}`,
       name: u.name || cleanHandle,
       username: u.screen_name || cleanHandle,
       bio: u.description || undefined,
@@ -175,7 +187,7 @@ export async function lookupTwitterUser(username: string) {
   }
   const encodedHandle = encodeURIComponent(cleanHandle);
 
-  // 1. Primary: Query VxTwitter & FxTwitter concurrently with tight timeouts (fast, avoids 5s stall)
+  // 1. Primary: Query FxTwitter & VxTwitter concurrently with tight timeouts (preserving 19-digit IDs)
   const headers = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
     Accept: "application/json",
@@ -183,22 +195,22 @@ export async function lookupTwitterUser(username: string) {
 
   try {
     const publicProfile = await Promise.any([
-      fetch(`https://api.vxtwitter.com/${encodedHandle}`, {
-        headers,
-        signal: AbortSignal.timeout(2200),
-      }).then(async (res) => {
-        if (!res.ok) throw new Error(`vx_http_${res.status}`);
-        const parsed = parseVxOrFxUser(await res.json(), cleanHandle);
-        if (!parsed) throw new Error("vx_empty");
-        return parsed;
-      }),
       fetch(`https://api.fxtwitter.com/${encodedHandle}`, {
         headers,
         signal: AbortSignal.timeout(2200),
       }).then(async (res) => {
         if (!res.ok) throw new Error(`fx_http_${res.status}`);
-        const parsed = parseVxOrFxUser(await res.json(), cleanHandle);
-        if (!parsed) throw new Error("fx_empty");
+        const parsed = parseVxOrFxUser(parseJsonPreservingIds(await res.text()), cleanHandle);
+        if (!parsed || !isResolvedXUserId(parsed.xUserId)) throw new Error("fx_empty");
+        return parsed;
+      }),
+      fetch(`https://api.vxtwitter.com/${encodedHandle}`, {
+        headers,
+        signal: AbortSignal.timeout(2200),
+      }).then(async (res) => {
+        if (!res.ok) throw new Error(`vx_http_${res.status}`);
+        const parsed = parseVxOrFxUser(parseJsonPreservingIds(await res.text()), cleanHandle);
+        if (!parsed || !isResolvedXUserId(parsed.xUserId)) throw new Error("vx_empty");
         return parsed;
       }),
     ]);

@@ -1,10 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { dbService } from "@/lib/db-service";
 import { getCurrentUser } from "@/lib/auth";
-import { lookupTwitterUser } from "@/lib/twitter";
+import { resolveXRecipient } from "@/lib/recipient-resolver";
 import { rateLimitDistributed, getClientIp } from "@/lib/rate-limit";
-import { connectToDatabase } from "@/lib/mongodb";
-import { User } from "@/models/User";
 import { isSameXAccount } from "@/lib/utils";
 
 export async function GET(req: NextRequest) {
@@ -56,55 +54,27 @@ export async function POST(req: NextRequest) {
     }
 
     const cleanUsername = recipientUsername.replace(/^@+/, "").trim();
-    let resolvedXUserId: string | undefined;
-
-    // 1. Check MongoDB User collection first (resolves onboarded users with zero external X API calls)
-    try {
-      await connectToDatabase();
-      const escapedHandle = cleanUsername.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      const existingUser = await User.findOne({
-        xUsername: { $regex: new RegExp(`^${escapedHandle}$`, "i") },
-      })
-        .select("xUserId")
-        .lean();
-      if (existingUser?.xUserId && /^\d+$/.test(existingUser.xUserId)) {
-        resolvedXUserId = existingUser.xUserId;
-      }
-    } catch {
-      // Non-fatal: continue to external X lookup
-    }
-
-    // 2. Fallback to external X lookup only when recipient is not yet in MongoDB
-    if (!resolvedXUserId) {
-      try {
-        const twitterProfile = await lookupTwitterUser(cleanUsername);
-        if (twitterProfile?.xUserId) {
-          resolvedXUserId = twitterProfile.xUserId;
-        }
-      } catch (err) {
-        console.warn("Could not lookup numeric X user ID for recipient:", err);
-      }
-    }
-
-    // SEC-05: In production, require an immutable numeric X user ID for new tips
-    // (never silently bind new production funds to a mutable/recyclable username).
+    const resolvedRecipient = await resolveXRecipient(cleanUsername);
+    const resolvedXUserId = resolvedRecipient?.exists ? resolvedRecipient.xUserId : undefined;
     const isNumericId = Boolean(resolvedXUserId && /^\d+$/.test(resolvedXUserId));
-    if (process.env.NODE_ENV === "production" && !isNumericId) {
+
+    // SEC-05 & Non-existent account blocking: require a verified X or onboarded VeilX account
+    if (!isNumericId) {
       return NextResponse.json(
         {
-          error:
-            "RECIPIENT_ID_UNRESOLVED: Could not verify the recipient's immutable X account ID right now. Please retry shortly.",
+          error: `RECIPIENT_NOT_FOUND: X account @${cleanUsername} does not exist or could not be verified.`,
         },
-        { status: 422 }
+        { status: 404 }
       );
     }
 
+    const canonicalUsername = resolvedRecipient?.username || cleanUsername;
     const user = await getCurrentUser();
     if (
       user &&
       isSameXAccount(
         { xUsername: user.xUsername, xUserId: user.xUserId },
-        { xUsername: cleanUsername, xUserId: resolvedXUserId }
+        { xUsername: canonicalUsername, xUserId: resolvedXUserId }
       )
     ) {
       return NextResponse.json(
@@ -116,8 +86,8 @@ export async function POST(req: NextRequest) {
     const tip = await dbService.createTip({
       senderUserId: isAnonymous ? undefined : user?.userId,
       senderUsername: isAnonymous ? undefined : user?.xUsername,
-      recipientXUserId: isNumericId ? resolvedXUserId! : cleanUsername,
-      recipientUsername: cleanUsername,
+      recipientXUserId: resolvedXUserId!,
+      recipientUsername: canonicalUsername,
       amountZec: numericAmount,
       isAnonymous: Boolean(isAnonymous),
       memo,

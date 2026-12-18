@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
 
 export interface AvatarProps {
@@ -11,11 +11,24 @@ export interface AvatarProps {
 }
 
 export function Avatar({ src, name, size = "md", className }: AvatarProps) {
+  const [imgLoaded, setImgLoaded] = useState(false);
   const [imgFailed, setImgFailed] = useState(false);
+  const imgRef = useRef<HTMLImageElement | null>(null);
+
+  const normalizedSrc =
+    src && src.includes("unavatar.io") && !src.includes("fallback=")
+      ? `${src}${src.includes("?") ? "&" : "?"}fallback=false`
+      : src;
 
   useEffect(() => {
     setImgFailed(false);
-  }, [src]);
+    const el = imgRef.current;
+    if (el && el.complete && el.naturalWidth > 0) {
+      setImgLoaded(true);
+    } else {
+      setImgLoaded(false);
+    }
+  }, [normalizedSrc]);
 
   const sizeClasses = {
     sm: "w-8 h-8 text-xs",
@@ -32,11 +45,6 @@ export function Avatar({ src, name, size = "md", className }: AvatarProps) {
     return cleaned.slice(0, 2).toUpperCase();
   };
 
-  const normalizedSrc =
-    src && src.includes("unavatar.io") && !src.includes("fallback=")
-      ? `${src}${src.includes("?") ? "&" : "?"}fallback=false`
-      : src;
-
   return (
     <div
       className={cn(
@@ -45,16 +53,21 @@ export function Avatar({ src, name, size = "md", className }: AvatarProps) {
         className
       )}
     >
-      {normalizedSrc && !imgFailed ? (
+      {/* Always render crisp initials underneath while remote avatar loads or if it fails */}
+      <span>{getInitials(name)}</span>
+      {normalizedSrc && !imgFailed && (
         // eslint-disable-next-line @next/next/no-img-element
         <img
+          ref={imgRef}
           src={normalizedSrc}
           alt={name || "User"}
-          className="w-full h-full object-cover"
+          className={cn(
+            "absolute inset-0 w-full h-full object-cover transition-opacity duration-150",
+            imgLoaded ? "opacity-100" : "opacity-0"
+          )}
+          onLoad={() => setImgLoaded(true)}
           onError={() => setImgFailed(true)}
         />
-      ) : (
-        <span>{getInitials(name)}</span>
       )}
     </div>
   );

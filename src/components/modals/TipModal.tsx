@@ -54,6 +54,12 @@ import {
   clearRecentAccounts,
   SearchedAccount,
 } from "@/lib/recent-searches";
+import {
+  fetchRecipientSuggestions,
+  isVerifiedAccountId,
+  mergeUniqueAccounts,
+  resolveSubmittedRecipient,
+} from "@/lib/recipient-search";
 import { InvoiceReceiptCard } from "@/components/ui/InvoiceReceiptCard";
 
 export interface TipModalProps {
@@ -109,11 +115,12 @@ export function TipModal({ isOpen, onClose, onSuccess, inline = false }: TipModa
   const [currentUser, setCurrentUser] = useState<{ xUsername?: string; xUserId?: string } | null>(null);
 
   const debounceTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const searchAbortRef = useRef<AbortController | null>(null);
   const crossChainPollIntervalRef = useRef<NodeJS.Timeout | null>(null);
 
   useEffect(() => {
     if (isOpen) {
-      setRecentAccounts(getRecentAccounts());
+      setRecentAccounts(getRecentAccounts().filter((acc) => isVerifiedAccountId(acc.xUserId)));
       fetch("/api/auth/me")
         .then((r) => (r.ok ? r.json() : null))
         .then((d) => {
@@ -172,78 +179,62 @@ export function TipModal({ isOpen, onClose, onSuccess, inline = false }: TipModa
       : amountZec;
   };
 
-  // Handle typing and deleting in real-time
+  // Handle typing and deleting in real-time (searches by display name or @username)
   const handleInputChange = (value: string) => {
     setUsernameSearch(value);
     setErrorNotice(null);
 
-    // If a profile was selected, immediately clear it when the user types or deletes text
     if (selectedUser) {
       setSelectedUser(null);
     }
 
-    const clean = value.replace("@", "").trim().toLowerCase();
+    const clean = value.replace(/^@+/, "").trim().toLowerCase();
 
-    // If input is emptied, clear live suggestions
+    if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
+    if (searchAbortRef.current) {
+      searchAbortRef.current.abort();
+      searchAbortRef.current = null;
+    }
+
     if (!clean) {
       setLiveSuggestions([]);
-      if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
+      setIsSearching(false);
       return;
     }
 
-    // 1. Instant local filter from recently searched accounts
     const localMatches = recentAccounts.filter(
       (acc) =>
-        acc.username.toLowerCase().includes(clean) ||
-        acc.name.toLowerCase().includes(clean)
+        isVerifiedAccountId(acc.xUserId) &&
+        (acc.username.toLowerCase().includes(clean) || acc.name.toLowerCase().includes(clean))
     );
     setLiveSuggestions(localMatches);
 
-    // 2. Debounce live auto-lookup against X lookup API
-    if (debounceTimerRef.current) {
-      clearTimeout(debounceTimerRef.current);
-    }
-
     debounceTimerRef.current = setTimeout(async () => {
+      const controller = new AbortController();
+      searchAbortRef.current = controller;
       setIsSearching(true);
       try {
-        const res = await fetch(`/api/users/lookup?username=${clean}`);
-        const data = await res.json();
-        const user = data.profile || data.user;
-        if (data.success && user) {
-          const apiUser = {
-            name: user.name || clean,
-            username: user.username || clean,
-            bio: user.bio || undefined,
-            followersCount: typeof user.followersCount === "number" ? user.followersCount : undefined,
-            followingCount: typeof user.followingCount === "number" ? user.followingCount : undefined,
-            profileImageUrl: user.profileImageUrl || `https://unavatar.io/x/${clean}?fallback=false`,
-            isVerified: user.isVerified ?? false,
-            xUserId: user.xUserId || `x_${clean}_${Date.now()}`,
-          };
-          setLiveSuggestions((prev) => {
-            const idx = prev.findIndex((p) => p.username.toLowerCase() === apiUser.username.toLowerCase());
-            if (idx >= 0) {
-              const updated = [...prev];
-              updated[idx] = apiUser;
-              return updated;
-            }
-            return [apiUser, ...prev];
-          });
+        const fetched = await fetchRecipientSuggestions(value, controller.signal);
+        if (!controller.signal.aborted) {
+          setLiveSuggestions(mergeUniqueAccounts(fetched, localMatches as any));
         }
-      } catch (err) {
-        // Silent fail for debounced lookup
+      } catch (err: any) {
+        if (err?.name !== "AbortError") {
+          // Non-fatal suggestion fallback
+        }
       } finally {
-        setIsSearching(false);
+        if (!controller.signal.aborted) {
+          setIsSearching(false);
+        }
       }
-    }, 220);
+    }, 150);
   };
 
-  // Explicit search / selection
+  // Explicit search / selection — strictly blocks non-existent X handles
   const handleSearch = async (handleToSearch?: string) => {
     const raw = handleToSearch || usernameSearch;
     if (!raw.trim()) return;
-    const clean = raw.replace("@", "").trim();
+    const clean = raw.replace(/^@+/, "").trim();
 
     if (isSameXAccount(currentUser, { username: clean })) {
       setSelectedUser(null);
@@ -251,65 +242,45 @@ export function TipModal({ isOpen, onClose, onSuccess, inline = false }: TipModa
       return;
     }
 
+    if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
+    if (searchAbortRef.current) {
+      searchAbortRef.current.abort();
+      searchAbortRef.current = null;
+    }
+
     setIsSearching(true);
     setErrorNotice(null);
 
     try {
-      const res = await fetch(`/api/users/lookup?username=${clean}`);
-      const data = await res.json();
-      const user = data.profile || data.user;
-      if (data.success && user) {
-        if (isSameXAccount(currentUser, { username: user.username || clean, xUserId: user.xUserId })) {
-          setSelectedUser(null);
-          setErrorNotice("You cannot send a tip to your own account.");
-          return;
-        }
-        const foundUser = {
-          name: user.name || clean,
-          username: user.username || clean,
-          bio: user.bio || undefined,
-          followersCount: typeof user.followersCount === "number" ? user.followersCount : undefined,
-          followingCount: typeof user.followingCount === "number" ? user.followingCount : undefined,
-          profileImageUrl: user.profileImageUrl || `https://unavatar.io/x/${clean}?fallback=false`,
-          isVerified: user.isVerified ?? false,
-          xUserId: user.xUserId || `x_${clean}_${Date.now()}`,
-        };
-        setSelectedUser(foundUser);
-        const updated = saveRecentAccount(foundUser);
-        setRecentAccounts(updated);
-      } else {
-        const fallbackUser = {
-          name: clean.charAt(0).toUpperCase() + clean.slice(1),
-          username: clean,
-          bio: undefined,
-          followersCount: undefined,
-          profileImageUrl: `https://unavatar.io/x/${clean}?fallback=false`,
-          isVerified: false,
-          xUserId: `x_${clean}_${Date.now()}`,
-        };
-        setSelectedUser(fallbackUser);
-        const updated = saveRecentAccount(fallbackUser);
-        setRecentAccounts(updated);
+      const foundUser = await resolveSubmittedRecipient(clean);
+      if (!foundUser) {
+        setSelectedUser(null);
+        setErrorNotice(`No X account found for "${raw.trim()}". Check the @username or pick a match.`);
+        return;
       }
-    } catch (e) {
-      const fallbackUser = {
-        name: clean.charAt(0).toUpperCase() + clean.slice(1),
-        username: clean,
-        bio: undefined,
-        followersCount: undefined,
-        profileImageUrl: `https://unavatar.io/x/${clean}?fallback=false`,
-        isVerified: false,
-        xUserId: `x_${clean}_${Date.now()}`,
-      };
-      setSelectedUser(fallbackUser);
-      const updated = saveRecentAccount(fallbackUser);
-      setRecentAccounts(updated);
+
+      if (isSameXAccount(currentUser, { username: foundUser.username, xUserId: foundUser.xUserId })) {
+        setSelectedUser(null);
+        setErrorNotice("You cannot send a tip to your own account.");
+        return;
+      }
+
+      setSelectedUser(foundUser);
+      const updated = saveRecentAccount(foundUser);
+      setRecentAccounts(updated.filter((acc) => isVerifiedAccountId(acc.xUserId)));
+    } catch {
+      setSelectedUser(null);
+      setErrorNotice(`Could not verify "${raw.trim()}" right now. Please try again.`);
     } finally {
       setIsSearching(false);
     }
   };
 
   const handleSelectAccount = (account: any) => {
+    if (!isVerifiedAccountId(account?.xUserId)) {
+      handleSearch(account?.username);
+      return;
+    }
     if (isSameXAccount(currentUser, account)) {
       setSelectedUser(null);
       setErrorNotice("You cannot send a tip to your own account.");
@@ -320,13 +291,19 @@ export function TipModal({ isOpen, onClose, onSuccess, inline = false }: TipModa
     setUsernameSearch(account.username);
     setLiveSuggestions([]);
     const updated = saveRecentAccount(account);
-    setRecentAccounts(updated);
+    setRecentAccounts(updated.filter((acc) => isVerifiedAccountId(acc.xUserId)));
   };
 
   const handleClearSearch = () => {
+    if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
+    if (searchAbortRef.current) {
+      searchAbortRef.current.abort();
+      searchAbortRef.current = null;
+    }
     setUsernameSearch("");
     setSelectedUser(null);
     setLiveSuggestions([]);
+    setIsSearching(false);
     setErrorNotice(null);
   };
 
@@ -693,7 +670,7 @@ export function TipModal({ isOpen, onClose, onSuccess, inline = false }: TipModa
       }
       subtitle={
         step === 1
-          ? "Enter an 𝕏 handle"
+          ? "Search by name or @username"
           : step === 2
           ? "Choose amount and optional message"
           : step === 3
@@ -720,7 +697,7 @@ export function TipModal({ isOpen, onClose, onSuccess, inline = false }: TipModa
                 value={usernameSearch}
                 onChange={(e) => handleInputChange(e.target.value)}
                 onKeyDown={(e) => e.key === "Enter" && handleSearch()}
-                placeholder="Type 𝕏 handle (e.g. zooko)..."
+                placeholder="Name or @username (e.g. zooko)..."
                 leftIcon={<Search className="w-4 h-4 text-brown-400" />}
                 rightElement={
                   usernameSearch ? (
@@ -784,51 +761,40 @@ export function TipModal({ isOpen, onClose, onSuccess, inline = false }: TipModa
               </div>
 
               <div className="space-y-1.5 max-h-56 overflow-y-auto">
-                <button
-                  type="button"
-                  onClick={() => handleSearch(usernameSearch)}
-                  className="w-full p-3 rounded-2xl bg-butter-50 hover:bg-butter-100 border border-butter-200 hover:border-butter-300 text-left transition-all flex items-center justify-between group shadow-subtle"
-                >
-                  <div className="flex items-center gap-3">
-                    <div className="w-9 h-9 rounded-full bg-brown-900 text-white flex items-center justify-center font-bold text-xs shadow-subtle">
-                      @
-                    </div>
-                    <div>
-                      <p className="text-xs font-bold text-brown-950">Tip @{usernameSearch.replace("@", "")}</p>
-                      <p className="text-[11px] text-brown-500">Tap to select this handle</p>
-                    </div>
+                {liveSuggestions.length === 0 && !isSearching ? (
+                  <div className="p-3.5 rounded-2xl bg-butter-50 border border-butter-200 text-xs text-brown-600 text-center">
+                    No matching 𝕏 accounts found for &ldquo;{usernameSearch.trim()}&rdquo;. Try their exact <span className="font-mono">@username</span>.
                   </div>
-                  <ArrowRight className="w-4 h-4 text-brown-400 group-hover:text-brown-900 group-hover:translate-x-0.5 transition-all" />
-                </button>
-
-                {liveSuggestions.map((acc) => (
-                  <button
-                    key={acc.username}
-                    type="button"
-                    onClick={() => handleSelectAccount(acc)}
-                    className="w-full p-3 rounded-2xl bg-white hover:bg-butter-50 border border-butter-200 hover:border-butter-300 text-left transition-all flex items-center justify-between group shadow-subtle"
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <Avatar
-                        src={acc.profileImageUrl || `https://unavatar.io/x/${acc.username}?fallback=false`}
-                        name={acc.name || acc.username}
-                        size="sm"
-                      />
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1">
-                          <p className="text-xs font-bold text-brown-950 truncate group-hover:text-brown-800">
-                            {acc.name}
-                          </p>
-                          {acc.isVerified && <CheckCircle2 className="w-3 h-3 text-brown-700 shrink-0" />}
+                ) : (
+                  liveSuggestions.map((acc) => (
+                    <button
+                      key={acc.username}
+                      type="button"
+                      onClick={() => handleSelectAccount(acc)}
+                      className="w-full p-3 rounded-2xl bg-white hover:bg-butter-50 border border-butter-200 hover:border-butter-300 text-left transition-all flex items-center justify-between group shadow-subtle"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <Avatar
+                          src={acc.profileImageUrl || `https://unavatar.io/x/${acc.username}?fallback=false`}
+                          name={acc.name || acc.username}
+                          size="sm"
+                        />
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1">
+                            <p className="text-xs font-bold text-brown-950 truncate group-hover:text-brown-800">
+                              {acc.name}
+                            </p>
+                            {acc.isVerified && <CheckCircle2 className="w-3 h-3 text-brown-700 shrink-0" />}
+                          </div>
+                          <p className="text-[11px] text-brown-500 truncate">@{acc.username}</p>
                         </div>
-                        <p className="text-[11px] text-brown-500 truncate">@{acc.username}</p>
                       </div>
-                    </div>
-                    <span className="text-[11px] font-bold text-brown-700 bg-butter-100 group-hover:bg-brown-900 group-hover:text-white px-2.5 py-1 rounded-full transition-all shrink-0">
-                      Select
-                    </span>
-                  </button>
-                ))}
+                      <span className="text-[11px] font-bold text-brown-700 bg-butter-100 group-hover:bg-brown-900 group-hover:text-white px-2.5 py-1 rounded-full transition-all shrink-0">
+                        Select
+                      </span>
+                    </button>
+                  ))
+                )}
               </div>
             </div>
           ) : recentAccounts.length > 0 ? (
