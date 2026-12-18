@@ -28,7 +28,7 @@ export async function POST(req: NextRequest) {
     }
 
     const body = await req.json().catch(() => ({}));
-    const { name, registrationTxid, signatureHex, publicKeyHex } = body;
+    const { name, registrationTxid, signatureHex, publicKeyHex, method } = body;
 
     if (typeof name !== "string" || !name.trim()) {
       return NextResponse.json({ error: "Zcash Name is required." }, { status: 400 });
@@ -142,25 +142,32 @@ export async function POST(req: NextRequest) {
 
     // Proof Path B: Confirmed on-chain Zcash registration transaction ID
     // STRICT TX BINDING (SEC-02):
-    // 1. Must not be replayed across another VeilX account.
-    // 2. If ZNS resolver provides canonical registration txid (`resolved.txid`), MUST match it.
-    // 3. Transaction must have >= 1 confirmation and blocktime >= challenge creation time.
-    if (
-      !hasCryptographicProof &&
-      hasActiveChallenge &&
-      typeof registrationTxid === "string" &&
-      /^[0-9a-fA-F]{64}$/.test(registrationTxid.trim())
-    ) {
+    // 1. Accepts explicit registrationTxid OR canonical `resolved.txid` reported by ZNS once the
+    //    ZNS treasury detects & confirms the registration payment on-chain (`method === "zip321_claim"`).
+    // 2. Must not be replayed across another VeilX account.
+    // 3. If ZNS resolver provides canonical registration txid (`resolved.txid`), MUST match it.
+    // 4. Transaction must have >= 1 confirmation and blocktime >= challenge creation time.
+    const explicitTxid =
+      typeof registrationTxid === "string" && /^[0-9a-fA-F]{64}$/.test(registrationTxid.trim())
+        ? registrationTxid.trim().toLowerCase()
+        : "";
+    const resolverTxid =
+      typeof resolved.txid === "string" && /^[0-9a-fA-F]{64}$/.test(resolved.txid.trim())
+        ? resolved.txid.trim().toLowerCase()
+        : "";
+    const candidateTxid =
+      explicitTxid || (method === "zip321_claim" ? resolverTxid : "");
+
+    if (!hasCryptographicProof && hasActiveChallenge && candidateTxid) {
       try {
-        const cleanTxid = registrationTxid.trim().toLowerCase();
         const replayed = await User.findOne({
-          znsLastTxid: cleanTxid,
+          znsLastTxid: candidateTxid,
           xUserId: { $ne: user.xUserId },
         }).lean();
 
-        const matchesResolverTxid = !resolved.txid || resolved.txid.toLowerCase() === cleanTxid;
+        const matchesResolverTxid = !resolverTxid || resolverTxid === candidateTxid;
         if (!replayed && matchesResolverTxid) {
-          const rawTx = await zallet.call<any>("getrawtransaction", [cleanTxid, 1]);
+          const rawTx = await zallet.call<any>("getrawtransaction", [candidateTxid, 1]);
           const challengeCreatedAtSec = dbUser.znsChallengeExpiresAt
             ? Math.floor((new Date(dbUser.znsChallengeExpiresAt).getTime() - 60 * 60 * 1000) / 1000)
             : 0;

@@ -149,7 +149,7 @@ function hrpExpand(hrp: string): number[] {
 /**
  * Validates Bech32 (Sapling) or Bech32m (Unified) encoding with checksum
  */
-function verifyBech32Encoding(
+export function verifyBech32Encoding(
   address: string,
   expectedHrp: string,
   mode: "bech32" | "bech32m" = "bech32"

@@ -2,26 +2,20 @@
 
 import React, { useState, useEffect } from "react";
 import {
-  Link2,
   Copy,
   Check,
   ExternalLink,
-  Wallet,
-  ShieldCheck,
   AlertCircle,
-  CheckCircle2,
   ArrowRight,
-  Clipboard,
 } from "lucide-react";
 import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { AmountInput } from "@/components/ui/AmountInput";
+import { PayoutAddressField } from "@/components/ui/PayoutAddressField";
 import { connectBrowserWallet, isMobileDevice } from "@/lib/wallet";
 import { validateZcashAddressFull } from "@/lib/zcash-address";
-import { NetworkMismatchAlert } from "@/components/ui/NetworkMismatchAlert";
 import { useZecPrice } from "@/lib/price-service";
-import { formatZecValue } from "@/lib/utils";
 
 export interface PayLinkModalProps {
   isOpen: boolean;
@@ -148,15 +142,15 @@ export function PayLinkModal({ isOpen, onClose, inline = false }: PayLinkModalPr
       isOpen={isOpen}
       onClose={handleReset}
       inline={inline}
-      title={createdPayLink ? "PayLink Ready!" : "Create PayLink Invoice"}
+      title={createdPayLink ? "PayLink Ready" : "Create PayLink"}
       subtitle={
         createdPayLink
-          ? "Share this one-time invoice link to receive private payments"
-          : "Generate a custom invoice link for clients or services"
+          ? "Share this link to get paid privately"
+          : "Generate a shareable ZEC invoice"
       }
     >
       {!createdPayLink ? (
-        <div className="space-y-4 text-left">
+        <div className="space-y-5 text-left">
           {errorNotice && (
             <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl flex items-center gap-2 text-xs text-rose-700 font-medium">
               <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
@@ -165,8 +159,8 @@ export function PayLinkModal({ isOpen, onClose, inline = false }: PayLinkModalPr
           )}
 
           <Input
-            label="Invoice Title / Description"
-            placeholder="e.g. Website Design Commission"
+            label="Invoice Title"
+            placeholder="e.g. Design Commission"
             value={title}
             onChange={(e) => {
               setTitle(e.target.value);
@@ -180,107 +174,32 @@ export function PayLinkModal({ isOpen, onClose, inline = false }: PayLinkModalPr
               setAmountZec(v);
               setErrorNotice(null);
             }}
-            label="Requested Amount (Min 0.0002 ZEC)"
+            label="Amount (ZEC)"
+            error={
+              parseFloat(amountZec) > 0 && parseFloat(amountZec) < 0.0002
+                ? "Minimum 0.0002 ZEC (covers 0.0001 ZEC network fee)"
+                : undefined
+            }
           />
-          {parseFloat(amountZec) > 0 && parseFloat(amountZec) < 0.0002 && (
-            <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 p-2 rounded-xl">
-              ⚠️ Minimum amount is 0.0002 ZEC to cover the 0.0001 ZEC Zcash network miner fee.
-            </p>
-          )}
           {parseFloat(amountZec) >= 0.0002 && (
-            <p className="text-[11px] text-brown-500 font-mono">
-              Net received in your wallet: {formatZecValue(Math.max(0, Math.round((parseFloat(amountZec) - 0.0001) * 100000000) / 100000000))} ZEC (after 0.0001 miner fee)
+            <p className="text-[11px] text-brown-500 -mt-2">
+              Includes 0.0001 ZEC network fee
             </p>
           )}
 
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <label className="text-xs font-semibold text-brown-900">
-                Your Payout Address (u1...)
-              </label>
-              <button
-                type="button"
-                onClick={handleAutoFillWallet}
-                disabled={isAutoFilling}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-butter-200/70 hover:bg-butter-200 text-xs font-semibold text-brown-900 transition-colors cursor-pointer shrink-0"
-              >
-                {isMobile ? (
-                  <>
-                    <Clipboard className="w-3.5 h-3.5" />
-                    <span>Paste</span>
-                  </>
-                ) : (
-                  <>
-                    <Wallet className="w-3.5 h-3.5" />
-                    <span>{isAutoFilling ? "Detecting..." : "Autofill Wallet"}</span>
-                  </>
-                )}
-              </button>
-            </div>
-            <Input
-              value={shieldedUa}
-              onChange={(e) => {
-                setShieldedUa(e.target.value);
-                setErrorNotice(null);
-              }}
-              placeholder="u1... (Your personal shielded Orchard address from Zashi or YWallet)"
-              className={`font-mono text-xs ${
-                addressValidation
-                  ? addressValidation.isValid
-                    ? "border-emerald-400 focus:ring-emerald-400"
-                    : "border-rose-300 focus:ring-rose-300"
-                  : ""
-              }`}
-            />
-            {addressValidation?.isNetworkMismatch ? (
-              <NetworkMismatchAlert isNetworkMismatch={true} />
-            ) : addressValidation?.isValid ? (
-              <div className="space-y-1.5">
-                {addressValidation.type === "unified" ? (
-                  <div className="p-2.5 bg-emerald-50 border border-emerald-200 rounded-xl flex items-start gap-2 text-xs text-emerald-950 animate-in fade-in">
-                    <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-                    <div className="space-y-0.5">
-                      <span className="font-bold">🛡️ Shielded Merchant Settlement</span>
-                      <p className="text-[11px] text-emerald-800 leading-snug">
-                        All payments will be delivered with complete privacy directly to your Orchard address.
-                      </p>
-                    </div>
-                  </div>
-                ) : (addressValidation.type === "p2pkh" || addressValidation.type === "p2sh") ? (
-                  <div className="p-2.5 bg-amber-50 border border-amber-300 rounded-xl flex items-start gap-2 text-xs text-amber-950 animate-in fade-in">
-                    <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                    <div className="space-y-0.5">
-                      <span className="font-bold">⚠️ Public Ledger Notice</span>
-                      <p className="text-[11px] text-amber-900 leading-snug">
-                        You entered a transparent address (<code className="font-mono font-bold text-amber-950">t1...</code>). All payments forwarded to this address will be publicly visible to anyone inspecting the Zcash blockchain. Use your shielded address (<code className="font-mono font-bold text-amber-950">u1...</code>) to keep your revenue confidential.
-                      </p>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="p-2.5 bg-amber-50 border border-amber-300 rounded-xl flex items-start gap-2 text-xs text-amber-950 animate-in fade-in">
-                    <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                    <div className="space-y-0.5">
-                      <span className="font-bold">Sapling Address Detected</span>
-                      <p className="text-[11px] text-amber-800 leading-snug">
-                        Please provide an Orchard Unified address (<code className="font-mono font-bold text-amber-950">u1...</code>) from Zashi or YWallet for maximum privacy.
-                      </p>
-                    </div>
-                  </div>
-                )}
-              </div>
-            ) : addressValidation && !addressValidation.isValid && shieldedUa.trim().length >= 10 ? (
-              <p className="text-[11px] text-rose-600 flex items-center gap-1 font-medium">
-                <AlertCircle className="w-3.5 h-3.5 text-rose-500 shrink-0" />
-                <span>{addressValidation.error || "Please enter a valid Zcash address starting with 'u' or 't'"}</span>
-              </p>
-            ) : (
-              <p className="text-[11px] text-brown-500">
-                When paid by client, funds are settled directly into your wallet with complete privacy.
-              </p>
-            )}
-          </div>
+          <PayoutAddressField
+            value={shieldedUa}
+            onChange={(val) => {
+              setShieldedUa(val);
+              setErrorNotice(null);
+            }}
+            onAutoFill={handleAutoFillWallet}
+            isAutoFilling={isAutoFilling}
+            isMobile={isMobile}
+            addressValidation={addressValidation}
+          />
 
-          <div className="pt-2">
+          <div className="pt-1">
             <Button
               onClick={handleCreatePayLink}
               disabled={

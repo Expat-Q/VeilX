@@ -26,23 +26,23 @@ export function FAQSection({ onLaunchApp }: FAQSectionProps) {
     },
     {
       q: "Are tip transactions instant?",
-      a: "Tip creation is immediate. On-chain confirmation takes approximately 3 blocks (~3.75 minutes) on the Zcash network for irreversible settlement.",
+      a: "Tip creation is immediate. On Zcash's 25-second blocks, on-chain confirmation typically takes ~25–75 seconds (1 to 3 blocks) for settled finality.",
     },
     {
       q: "Can I tip anonymously?",
-      a: "Yes. Senders can choose to hide their X identity completely. The recipient will see 'From Anonymous Supporter' with your private memo.",
+      a: "Yes. Senders can choose to hide their 𝕏 identity completely. The recipient will see 'From Anonymous Supporter' along with your private memo.",
     },
     {
       q: "Who pays the transaction fees?",
-      a: "The recipient pays the standard 0.0001 ZEC ZIP-317 network miner fee upon claiming funds to their private wallet. Tips must be at least 0.0002 ZEC so the recipient receives at least 0.0001 ZEC net payout.",
+      a: "The recipient pays only the standard 0.0001 ZEC ZIP-317 network miner fee when claiming to their shielded wallet. Minimum tip is 0.0002 ZEC.",
     },
     {
       q: "Does VeilX hold my private keys?",
-      a: "Never. Senders pay from their own self-custodial wallets (like Zashi, YWallet, or Noir), and recipients claim directly to their own private addresses.",
+      a: "Never. Senders pay from their own self-custodial wallets, recipients claim to their own shielded addresses, and optional viewing keys (uivk1...) are strictly read-only and encrypted at rest.",
     },
     {
-      q: "Which wallets can I use with VeilX?",
-      a: "You can use any shielded Zcash wallet, including Zashi, YWallet, Zingo!, or the Noir browser extension.",
+      q: "Which wallets & addresses work with VeilX?",
+      a: "Use Noir Wallet (1-click desktop extension) or any mobile ZIP-321 wallet like Zashi, YWallet, or Zingo!. VeilX supports NU8 Unified Addresses (u1 / zu1 / tu1) and .zec names (legacy Sapling zs1 deposits are disabled per ZIP-219).",
     },
   ];
 

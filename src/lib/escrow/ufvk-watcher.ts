@@ -115,7 +115,7 @@ export class UFVKWatcherService {
       this.orchardFvkHex = decoded.orchard_fvk_hex || null;
       this.transparentFvkHex = decoded.transparent_fvk_hex || null;
 
-      console.log(`[UFVK Watcher] ✓ Platform UFVK registered: ${ufvk.slice(0, 16)}... (Orchard: ${Boolean(this.orchardFvkHex)}, Transparent: ${Boolean(this.transparentFvkHex)})`);
+      console.log(`[UFVK Watcher] ✓ Platform UFVK registered [redacted] (Orchard: ${Boolean(this.orchardFvkHex)}, Transparent: ${Boolean(this.transparentFvkHex)})`);
       return true;
     } catch (e: any) {
       throw new Error(`Failed to decode Unified Full Viewing Key: ${e.message}`);

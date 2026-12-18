@@ -5,6 +5,7 @@ import Link from "next/link";
 import { ArrowRight, Menu, X, Shield } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { ThemeToggle } from "@/components/ui/ThemeToggle";
+import { ConnectWalletButton } from "@/components/wallet/ConnectWalletButton";
 
 export interface NavbarProps {
   user?: {
@@ -82,6 +83,7 @@ export function Navbar({ user, onLogin, onLogout, onOpenTip }: NavbarProps) {
           <div className="hidden sm:flex items-center gap-3">
             {user ? (
               <div className="flex items-center gap-2.5">
+                <ConnectWalletButton compact />
                 {onOpenTip && (
                   <Button onClick={onOpenTip} size="sm" variant="primary">
                     <span>Send a Tip</span>

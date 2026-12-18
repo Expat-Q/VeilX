@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth";
 import { rateLimit, getClientIp } from "@/lib/rate-limit";
 import {
-  getZnsBetaRegistrationFeeZec,
+  getZnsRegistrationQuotes,
   normalizeZnsName,
   resolveZnsName,
 } from "@/lib/zns";
@@ -22,18 +22,20 @@ export async function GET(req: NextRequest) {
 
     const rawName = req.nextUrl.searchParams.get("name");
     const user = await getCurrentUser();
-    const targetInput = rawName?.trim() || (user?.xUsername ? `${user.xUsername}.zcash` : "");
+    const targetInput = rawName?.trim() || (user?.xUsername ? `${user.xUsername}.zec` : "");
 
     if (!targetInput) {
       return NextResponse.json(
-        { error: "Name parameter is required (e.g., alice.zcash)." },
+        { error: "Name parameter is required (e.g., alice.zec)." },
         { status: 400 }
       );
     }
 
     const { label } = normalizeZnsName(targetInput);
     const resolved = await resolveZnsName(label);
-    const feeZec = getZnsBetaRegistrationFeeZec(label);
+    const { zecPriceUsd, quotes } = await getZnsRegistrationQuotes(label);
+    const feeZec = quotes[0]?.feeZec || 0;
+    const usdPrice = quotes[0]?.usdPrice || 0;
 
     let suggestions: string[] = [];
     if (!resolved.available) {
@@ -53,6 +55,9 @@ export async function GET(req: NextRequest) {
       success: true,
       ...resolved,
       feeZec,
+      usdPrice,
+      zecPriceUsd,
+      quotes,
       suggestions,
     });
   } catch (error: any) {

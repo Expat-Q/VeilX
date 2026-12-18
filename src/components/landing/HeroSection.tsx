@@ -35,7 +35,7 @@ export function HeroSection({ onLaunchApp, onExplore }: HeroSectionProps) {
 
             {/* Clean Subtitle */}
             <p className="text-base sm:text-lg text-brown-500 max-w-xl font-normal leading-relaxed tracking-normal">
-              Send shielded Zcash, tip creators anonymously, and coordinate direct payment requests for any X identity. Powered by Zcash zero-knowledge cryptography.
+              Send shielded Zcash, bind your <span className="font-semibold text-brown-800">.zec</span> name, and coordinate private tips, invoices, and payment requests for any 𝕏 identity — powered by Zcash NU8 and client-side Halo 2 proving.
             </p>
 
             {/* Dual Pill Action Buttons */}
@@ -71,7 +71,7 @@ export function HeroSection({ onLaunchApp, onExplore }: HeroSectionProps) {
                   </span>
                 </div>
                 <span className="text-[11px] font-mono font-bold text-brown-500 bg-butter-100 px-2.5 py-1 rounded-full border border-butter-300">
-                  NU5 Halo 2 Orchard
+                  Zcash NU8 · Halo 2
                 </span>
               </div>
 
@@ -108,7 +108,7 @@ export function HeroSection({ onLaunchApp, onExplore }: HeroSectionProps) {
               {/* Security Pill Tag */}
               <div className="flex items-center gap-2 text-xs text-brown-700 bg-butter-100/60 p-3 rounded-2xl border border-butter-300">
                 <Lock className="w-4 h-4 text-brown-800 shrink-0" />
-                <span>Zero on-chain linkability. Sender address is 100% encrypted.</span>
+                <span>Client-side Halo 2 proving. Shielded payouts settle directly to your Unified Address.</span>
               </div>
 
               {/* Card Action Button */}

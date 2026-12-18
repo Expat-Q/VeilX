@@ -26,7 +26,7 @@ export async function POST(req: NextRequest) {
     }
 
     const body = await req.json().catch(() => ({}));
-    const { name, recipientUa } = body;
+    const { name, recipientUa, term, mode } = body;
 
     if (typeof name !== "string" || !name.trim()) {
       return NextResponse.json({ error: "Zcash Name is required." }, { status: 400 });
@@ -39,6 +39,45 @@ export async function POST(req: NextRequest) {
     }
 
     const existing = await resolveZnsName(name);
+
+    // Allow owners of an already-registered .zec name to initialize an ownership-signature challenge
+    if (mode === "verify_existing") {
+      if (!existing.found || !existing.address) {
+        return NextResponse.json(
+          { error: `${existing.displayName} is not registered on-chain yet.` },
+          { status: 404 }
+        );
+      }
+      if (existing.address !== recipientUa.trim()) {
+        return NextResponse.json(
+          { error: `Connected wallet does not match the on-chain address for ${existing.displayName}.` },
+          { status: 403 }
+        );
+      }
+
+      const challengeNonce = crypto.randomBytes(16).toString("hex");
+      const challengeMessage = `VeilX ZNS Bind: ${existing.displayName} | ${user.xUserId} | ${challengeNonce}`;
+
+      await connectToDatabase();
+      await User.findOneAndUpdate(
+        { xUserId: user.xUserId },
+        {
+          $set: {
+            znsChallengeTarget: existing.displayName,
+            znsChallengeNonce: `${existing.address}::${challengeNonce}`,
+            znsChallengeExpiresAt: new Date(Date.now() + 60 * 60 * 1000),
+          },
+        }
+      );
+
+      return NextResponse.json({
+        success: true,
+        displayName: existing.displayName,
+        challengeNonce,
+        challengeMessage,
+      });
+    }
+
     if (!existing.available) {
       return NextResponse.json(
         { error: `${existing.displayName} is already registered.` },
@@ -49,6 +88,7 @@ export async function POST(req: NextRequest) {
     const claim = await buildZnsClaimUri({
       name,
       recipientUa: recipientUa.trim(),
+      term,
     });
 
     // Record server-generated random challenge nonce bound to (user.xUserId, name, recipientUa)

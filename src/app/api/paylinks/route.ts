@@ -3,6 +3,8 @@ import { dbService } from "@/lib/db-service";
 import { getCurrentUser } from "@/lib/auth";
 import { zallet } from "@/lib/zcash";
 import { isZnsNameFormat, resolveUserBoundZnsPayoutAddress } from "@/lib/zns";
+import { connectToDatabase } from "@/lib/mongodb";
+import { User } from "@/models/User";
 
 export async function GET(req: NextRequest) {
   try {
@@ -81,12 +83,16 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    // Keep escrow verification active until dedicated creator-UIVK scanner is wired into verifyPaymentTransaction
+    const directToCreator = false;
+
     const paylink = await dbService.createPayLink({
       creatorUserId: user.userId,
       creatorUsername: user.xUsername,
       title: title.trim(),
       amountZec: parsedAmount,
       recipientShieldedUa: resolvedUa,
+      directToCreator,
     });
 
     return NextResponse.json({ success: true, paylink });

@@ -5,6 +5,7 @@ import { lookupTwitterUser } from "@/lib/twitter";
 import { rateLimitDistributed, getClientIp } from "@/lib/rate-limit";
 import { connectToDatabase } from "@/lib/mongodb";
 import { User } from "@/models/User";
+import { isSameXAccount } from "@/lib/utils";
 
 export async function GET(req: NextRequest) {
   try {
@@ -99,6 +100,18 @@ export async function POST(req: NextRequest) {
     }
 
     const user = await getCurrentUser();
+    if (
+      user &&
+      isSameXAccount(
+        { xUsername: user.xUsername, xUserId: user.xUserId },
+        { xUsername: cleanUsername, xUserId: resolvedXUserId }
+      )
+    ) {
+      return NextResponse.json(
+        { error: "You cannot send a tip to your own account." },
+        { status: 400 }
+      );
+    }
 
     const tip = await dbService.createTip({
       senderUserId: isAnonymous ? undefined : user?.userId,

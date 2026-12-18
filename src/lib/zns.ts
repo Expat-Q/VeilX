@@ -2,6 +2,18 @@ import { validateZcashAddressFull } from "@/lib/zcash-address";
 import { buildZip321Uri } from "@/lib/wallet";
 import { connectToDatabase } from "@/lib/mongodb";
 import { User } from "@/models/User";
+import { getServerZecPrice } from "@/lib/server-price";
+
+export type ZnsRegistrationTerm = "1y" | "2y" | "3y" | "forever";
+
+export interface ZnsTermQuote {
+  term: ZnsRegistrationTerm;
+  label: string;
+  yearsMultiplier: number;
+  usdPrice: number;
+  feeZec: number;
+  bestValue?: boolean;
+}
 
 export const ZNS_RESOLVER_URL =
   process.env.ZNS_RESOLVER_URL || "https://main.zcashnames.com";
@@ -43,28 +55,91 @@ export function normalizeZnsName(input: string): {
   }
   return {
     label,
-    displayName: `${label}.zcash`,
+    displayName: `${label}.zec`,
   };
 }
 
 export function isZnsNameFormat(input: string): boolean {
   const trimmed = (input || "").trim().toLowerCase();
-  return trimmed.endsWith(".zcash") || trimmed.endsWith(".zec");
+  return trimmed.endsWith(".zec") || trimmed.endsWith(".zcash");
 }
 
 /**
- * Mainnet Beta registration fee schedule (1/100th of intended production pricing).
- * Source: zcashnames.com/docs
+ * Official Zcash Names (.zec) USD yearly pricing schedule by character length.
+ * Source: https://zcashnames.com/docs (Forever = 4x yearly rate).
+ */
+export function getZnsYearlyUsdPrice(label: string): number {
+  const len = label.length;
+  if (len <= 1) return 12480;
+  if (len === 2) return 2720;
+  if (len === 3) return 920;
+  if (len === 4) return 472;
+  if (len === 5) return 188;
+  if (len === 6) return 112;
+  if (len === 7) return 48;
+  if (len === 8) return 32;
+  if (len === 9) return 24;
+  return 18;
+}
+
+export function getZnsTermMultiplier(term: ZnsRegistrationTerm): number {
+  if (term === "2y") return 2;
+  if (term === "3y") return 3;
+  if (term === "forever") return 4;
+  return 1;
+}
+
+export function normalizeZnsTerm(raw?: string): ZnsRegistrationTerm {
+  const clean = (raw || "1y").trim().toLowerCase();
+  if (clean === "2y" || clean === "2") return "2y";
+  if (clean === "3y" || clean === "3") return "3y";
+  if (clean === "forever" || clean === "4y") return "forever";
+  return "1y";
+}
+
+/**
+ * Computes live ZEC quotes for all 4 official registration terms (1y, 2y, 3y, Forever)
+ * using the current ZEC/USD spot rate (+1% volatility buffer to prevent Mint underpayment).
+ */
+export async function getZnsRegistrationQuotes(label: string): Promise<{
+  zecPriceUsd: number;
+  quotes: ZnsTermQuote[];
+}> {
+  const priceData = await getServerZecPrice();
+  const zecPriceUsd = priceData?.priceUsd && priceData.priceUsd > 0 ? priceData.priceUsd : 500;
+  const yearlyUsd = getZnsYearlyUsdPrice(label);
+
+  const terms: Array<{ term: ZnsRegistrationTerm; label: string; mult: number; bestValue?: boolean }> = [
+    { term: "1y", label: "1 year", mult: 1 },
+    { term: "2y", label: "2 years", mult: 2 },
+    { term: "3y", label: "3 years", mult: 3 },
+    { term: "forever", label: "Forever", mult: 4, bestValue: true },
+  ];
+
+  const quotes: ZnsTermQuote[] = terms.map((t) => {
+    const usdPrice = yearlyUsd * t.mult;
+    // Match Mint's 120-block lowest-rate protection with a small +0.5% ceiling rounded to 3-4 decimals
+    const rawZec = (usdPrice / zecPriceUsd) * 1.005;
+    const feeZec = Math.ceil(rawZec * 1000) / 1000;
+    return {
+      term: t.term,
+      label: t.label,
+      yearsMultiplier: t.mult,
+      usdPrice,
+      feeZec,
+      bestValue: t.bestValue,
+    };
+  });
+
+  return { zecPriceUsd, quotes };
+}
+
+/**
+ * @deprecated Use getZnsRegistrationQuotes() for live USD-pegged production ZNS pricing.
  */
 export function getZnsBetaRegistrationFeeZec(label: string): number {
-  const len = label.length;
-  if (len <= 1) return 0.06;
-  if (len === 2) return 0.0425;
-  if (len === 3) return 0.03;
-  if (len === 4) return 0.015;
-  if (len === 5) return 0.0075;
-  if (len === 6) return 0.005;
-  return 0.0025;
+  const yearlyUsd = getZnsYearlyUsdPrice(label);
+  return Math.ceil((yearlyUsd / 640) * 1000) / 1000;
 }
 
 async function callZnsRpc<T = any>(
@@ -153,7 +228,7 @@ export async function reverseLookupZns(address: string): Promise<ZnsResolveResul
     found: true,
     available: false,
     label: item.name,
-    displayName: `${item.name}.zcash`,
+    displayName: `${item.name}.zec`,
     address: item.address,
     txid: item.txid,
     height: item.height,
@@ -169,19 +244,23 @@ export async function reverseLookupZns(address: string): Promise<ZnsResolveResul
 export async function buildZnsClaimUri(params: {
   name: string;
   recipientUa: string;
+  term?: ZnsRegistrationTerm | string;
 }): Promise<{
   uri: string;
   treasuryAddress: string;
   feeZec: number;
+  usdPrice: number;
+  term: ZnsRegistrationTerm;
   memo: string;
   displayName: string;
 }> {
   const { label, displayName } = normalizeZnsName(params.name);
+  const term = normalizeZnsTerm(params.term);
   const cleanUa = params.recipientUa.trim();
   const addrCheck = validateZcashAddressFull(cleanUa);
   if (!addrCheck.isValid || addrCheck.type !== "unified") {
     throw new Error(
-      "ZNS_UA_REQUIRED: Zcash Names require a valid Unified Address (u1...) with a shielded receiver."
+      "ZNS_UA_REQUIRED: Zcash Names (.zec) require a valid Unified Address (u1... / zu1...) with a shielded receiver."
     );
   }
 
@@ -190,8 +269,11 @@ export async function buildZnsClaimUri(params: {
     throw new Error("ZNS_TREASURY_UNAVAILABLE: Could not retrieve ZNS treasury address.");
   }
 
-  const feeZec = getZnsBetaRegistrationFeeZec(label);
-  const memo = `CLAIM:${label}:${cleanUa}`;
+  const { quotes } = await getZnsRegistrationQuotes(label);
+  const selected = quotes.find((q) => q.term === term) || quotes[0];
+  const feeZec = selected.feeZec;
+  const usdPrice = selected.usdPrice;
+  const memo = `ZNS:claim:${term}:${label}:${cleanUa}`;
   const uri = buildZip321Uri({
     address: status.treasuryAddress,
     amountZec: feeZec,
@@ -202,6 +284,8 @@ export async function buildZnsClaimUri(params: {
     uri,
     treasuryAddress: status.treasuryAddress,
     feeZec,
+    usdPrice,
+    term,
     memo,
     displayName,
   };

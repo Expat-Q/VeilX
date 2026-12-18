@@ -17,6 +17,9 @@ export async function GET() {
         authenticated: true,
         user: {
           ...sessionUser,
+          bio: dbUser.bio || null,
+          followersCount: typeof dbUser.followersCount === "number" ? dbUser.followersCount : null,
+          followingCount: typeof dbUser.followingCount === "number" ? dbUser.followingCount : null,
           defaultShieldedAddress: dbUser.defaultShieldedAddress || null,
           znsName: dbUser.znsName || null,
           znsBoundAddress: dbUser.znsBoundAddress || null,

@@ -44,3 +44,19 @@ export function getZcashExplorerUrl(txid?: string | null, network = process.env.
   const clean = txid.trim();
   return `https://blockchair.com/zcash/transaction/${clean}`;
 }
+
+/** Returns true if two X account descriptors refer to the same user (by numeric ID or handle). */
+export function isSameXAccount(
+  a?: { xUsername?: string | null; username?: string | null; xUserId?: string | null } | null,
+  b?: { xUsername?: string | null; username?: string | null; xUserId?: string | null } | null
+): boolean {
+  if (!a || !b) return false;
+  const idA = a.xUserId?.trim();
+  const idB = b.xUserId?.trim();
+  if (idA && idB && /^\d+$/.test(idA) && /^\d+$/.test(idB) && idA === idB) {
+    return true;
+  }
+  const handleA = (a.xUsername || a.username || "").replace(/^@+/, "").trim().toLowerCase();
+  const handleB = (b.xUsername || b.username || "").replace(/^@+/, "").trim().toLowerCase();
+  return Boolean(handleA && handleB && handleA === handleB);
+}

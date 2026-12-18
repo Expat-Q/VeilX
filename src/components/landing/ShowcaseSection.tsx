@@ -46,9 +46,9 @@ export function ShowcaseSection({ onLaunchApp }: ShowcaseSectionProps) {
               <QrCode className="w-6 h-6" />
             </div>
             <div className="space-y-1">
-              <h4 className="text-base font-bold text-brown-950">Dynamic ZIP-321 QR Handoff</h4>
+              <h4 className="text-base font-bold text-brown-950">Noir 1-Click &amp; Mobile ZIP-321 QR</h4>
               <p className="text-xs text-brown-500 leading-relaxed">
-                Scan with mobile wallets like Zashi or YWallet with prefilled amounts and memos.
+                Pay in one click on desktop with Noir Wallet, or scan dynamic ZIP-321 QR codes with Zashi, YWallet, or Zingo! on mobile.
               </p>
             </div>
           </div>
@@ -59,9 +59,9 @@ export function ShowcaseSection({ onLaunchApp }: ShowcaseSectionProps) {
               <Lock className="w-6 h-6" />
             </div>
             <div className="space-y-1">
-              <h4 className="text-base font-bold text-brown-950">Encrypted Notes & Identities</h4>
+              <h4 className="text-base font-bold text-brown-950">.zec Names &amp; Client-Side PCZT</h4>
               <p className="text-xs text-brown-500 leading-relaxed">
-                Transactions settle in the Orchard shielded pool with zero address leakage.
+                Bind your .zec identity once, prove payouts privately in your browser, and settle directly to NU8 Unified Addresses (u1 / zu1).
               </p>
             </div>
           </div>

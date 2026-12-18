@@ -27,11 +27,12 @@ import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { AmountInput } from "@/components/ui/AmountInput";
+import { Avatar } from "@/components/ui/Avatar";
 import { XProfileCard } from "@/components/ui/XProfileCard";
 import { QRDisplay } from "@/components/ui/QRDisplay";
 import { XLogo } from "@/components/ui/XLogo";
 import { useZecPrice } from "@/lib/price-service";
-import { getZcashExplorerUrl, truncateAddress } from "@/lib/utils";
+import { getZcashExplorerUrl, isSameXAccount, truncateAddress } from "@/lib/utils";
 import { buildZip321Uri } from "@/lib/wallet";
 import {
   SUPPORTED_SWAP_TOKENS,
@@ -105,6 +106,7 @@ export function TipModal({ isOpen, onClose, onSuccess, inline = false }: TipModa
   const [fundingNotice, setFundingNotice] = useState<string | null>(null);
   const [errorNotice, setErrorNotice] = useState<string | null>(null);
   const [recentAccounts, setRecentAccounts] = useState<SearchedAccount[]>([]);
+  const [currentUser, setCurrentUser] = useState<{ xUsername?: string; xUserId?: string } | null>(null);
 
   const debounceTimerRef = useRef<NodeJS.Timeout | null>(null);
   const crossChainPollIntervalRef = useRef<NodeJS.Timeout | null>(null);
@@ -112,6 +114,14 @@ export function TipModal({ isOpen, onClose, onSuccess, inline = false }: TipModa
   useEffect(() => {
     if (isOpen) {
       setRecentAccounts(getRecentAccounts());
+      fetch("/api/auth/me")
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {
+          if (d?.user) {
+            setCurrentUser({ xUsername: d.user.xUsername, xUserId: d.user.xUserId });
+          }
+        })
+        .catch(() => {});
     }
   }, [isOpen]);
 
@@ -207,13 +217,18 @@ export function TipModal({ isOpen, onClose, onSuccess, inline = false }: TipModa
             bio: user.bio || undefined,
             followersCount: typeof user.followersCount === "number" ? user.followersCount : undefined,
             followingCount: typeof user.followingCount === "number" ? user.followingCount : undefined,
-            profileImageUrl: user.profileImageUrl || `https://unavatar.io/x/${clean}`,
+            profileImageUrl: user.profileImageUrl || `https://unavatar.io/x/${clean}?fallback=false`,
             isVerified: user.isVerified ?? false,
             xUserId: user.xUserId || `x_${clean}_${Date.now()}`,
           };
           setLiveSuggestions((prev) => {
-            const exists = prev.some((p) => p.username.toLowerCase() === apiUser.username.toLowerCase());
-            return exists ? prev : [apiUser, ...prev];
+            const idx = prev.findIndex((p) => p.username.toLowerCase() === apiUser.username.toLowerCase());
+            if (idx >= 0) {
+              const updated = [...prev];
+              updated[idx] = apiUser;
+              return updated;
+            }
+            return [apiUser, ...prev];
           });
         }
       } catch (err) {
@@ -221,29 +236,41 @@ export function TipModal({ isOpen, onClose, onSuccess, inline = false }: TipModa
       } finally {
         setIsSearching(false);
       }
-    }, 400);
+    }, 220);
   };
 
   // Explicit search / selection
   const handleSearch = async (handleToSearch?: string) => {
     const raw = handleToSearch || usernameSearch;
     if (!raw.trim()) return;
+    const clean = raw.replace("@", "").trim();
+
+    if (isSameXAccount(currentUser, { username: clean })) {
+      setSelectedUser(null);
+      setErrorNotice("You cannot send a tip to your own account.");
+      return;
+    }
+
     setIsSearching(true);
     setErrorNotice(null);
-    const clean = raw.replace("@", "").trim();
 
     try {
       const res = await fetch(`/api/users/lookup?username=${clean}`);
       const data = await res.json();
       const user = data.profile || data.user;
       if (data.success && user) {
+        if (isSameXAccount(currentUser, { username: user.username || clean, xUserId: user.xUserId })) {
+          setSelectedUser(null);
+          setErrorNotice("You cannot send a tip to your own account.");
+          return;
+        }
         const foundUser = {
           name: user.name || clean,
           username: user.username || clean,
           bio: user.bio || undefined,
           followersCount: typeof user.followersCount === "number" ? user.followersCount : undefined,
           followingCount: typeof user.followingCount === "number" ? user.followingCount : undefined,
-          profileImageUrl: user.profileImageUrl || `https://unavatar.io/x/${clean}`,
+          profileImageUrl: user.profileImageUrl || `https://unavatar.io/x/${clean}?fallback=false`,
           isVerified: user.isVerified ?? false,
           xUserId: user.xUserId || `x_${clean}_${Date.now()}`,
         };
@@ -256,7 +283,7 @@ export function TipModal({ isOpen, onClose, onSuccess, inline = false }: TipModa
           username: clean,
           bio: undefined,
           followersCount: undefined,
-          profileImageUrl: `https://unavatar.io/x/${clean}`,
+          profileImageUrl: `https://unavatar.io/x/${clean}?fallback=false`,
           isVerified: false,
           xUserId: `x_${clean}_${Date.now()}`,
         };
@@ -270,7 +297,7 @@ export function TipModal({ isOpen, onClose, onSuccess, inline = false }: TipModa
         username: clean,
         bio: undefined,
         followersCount: undefined,
-        profileImageUrl: `https://unavatar.io/x/${clean}`,
+        profileImageUrl: `https://unavatar.io/x/${clean}?fallback=false`,
         isVerified: false,
         xUserId: `x_${clean}_${Date.now()}`,
       };
@@ -283,6 +310,12 @@ export function TipModal({ isOpen, onClose, onSuccess, inline = false }: TipModa
   };
 
   const handleSelectAccount = (account: any) => {
+    if (isSameXAccount(currentUser, account)) {
+      setSelectedUser(null);
+      setErrorNotice("You cannot send a tip to your own account.");
+      return;
+    }
+    setErrorNotice(null);
     setSelectedUser(account);
     setUsernameSearch(account.username);
     setLiveSuggestions([]);
@@ -651,30 +684,36 @@ export function TipModal({ isOpen, onClose, onSuccess, inline = false }: TipModa
           : step === 2
           ? `Tip @${selectedUser?.username}`
           : step === 3
-          ? "Confirm your tip"
+          ? "Review Tip"
           : step === 4
           ? payMethod === "cross_chain"
-            ? `Pay with ${selectedToken.symbol} (${selectedToken.networkName})`
-            : "Pay with Zcash"
-          : "Tip Sent!"
+            ? `Pay with ${selectedToken.symbol}`
+            : "Send Payment"
+          : "Tip Sent"
       }
       subtitle={
         step === 1
-          ? "Search by Twitter handle to verify recipient"
+          ? "Enter an 𝕏 handle"
           : step === 2
-          ? "Set amount and choose ZEC or cross-chain payment"
+          ? "Choose amount and optional message"
           : step === 3
-          ? "Review your payment details before sending"
+          ? "Check details before continuing"
           : step === 4
           ? payMethod === "cross_chain"
-            ? "Send EVM deposit to cross-chain solver vault"
-            : "Send ZEC to the shielded escrow address"
-          : "Your tip is safely waiting in escrow"
+            ? "Send deposit from your wallet"
+            : "Complete the ZEC transfer below"
+          : "Ready for recipient to claim"
       }
     >
       {/* STEP 1: Search Recipient with Live Suggestions */}
       {step === 1 && (
         <div className="space-y-4 text-left">
+          {errorNotice && (
+            <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl flex items-center gap-2 text-xs text-rose-700 font-medium">
+              <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
+              <span>{errorNotice}</span>
+            </div>
+          )}
           <div className="relative flex items-center gap-2">
             <div className="relative flex-1">
               <Input
@@ -770,13 +809,10 @@ export function TipModal({ isOpen, onClose, onSuccess, inline = false }: TipModa
                     className="w-full p-3 rounded-2xl bg-white hover:bg-butter-50 border border-butter-200 hover:border-butter-300 text-left transition-all flex items-center justify-between group shadow-subtle"
                   >
                     <div className="flex items-center gap-3 min-w-0">
-                      <img
-                        src={acc.profileImageUrl || `https://unavatar.io/x/${acc.username}`}
-                        alt={acc.name}
-                        className="w-9 h-9 rounded-full border border-butter-300 object-cover shrink-0"
-                        onError={(e) => {
-                          e.currentTarget.src = `https://unavatar.io/x/${acc.username}`;
-                        }}
+                      <Avatar
+                        src={acc.profileImageUrl || `https://unavatar.io/x/${acc.username}?fallback=false`}
+                        name={acc.name || acc.username}
+                        size="sm"
                       />
                       <div className="min-w-0">
                         <div className="flex items-center gap-1">
@@ -824,10 +860,10 @@ export function TipModal({ isOpen, onClose, onSuccess, inline = false }: TipModa
                     className="p-2.5 rounded-2xl bg-butter-50 hover:bg-butter-100 border border-butter-300 hover:border-butter-400 text-left transition-all flex items-center justify-between gap-2 group shadow-subtle active:scale-95"
                   >
                     <div className="flex items-center gap-2 min-w-0">
-                      <img
-                        src={acc.profileImageUrl || `https://unavatar.io/x/${acc.username}`}
-                        alt={acc.name}
-                        className="w-8 h-8 rounded-full border border-butter-300 object-cover shrink-0"
+                      <Avatar
+                        src={acc.profileImageUrl || `https://unavatar.io/x/${acc.username}?fallback=false`}
+                        name={acc.name || acc.username}
+                        size="sm"
                       />
                       <div className="min-w-0">
                         <div className="flex items-center gap-1">
@@ -852,9 +888,9 @@ export function TipModal({ isOpen, onClose, onSuccess, inline = false }: TipModa
               <div className="w-10 h-10 rounded-full bg-butter-100 flex items-center justify-center mx-auto mb-2 text-brown-600">
                 <Search className="w-5 h-5" />
               </div>
-              <p className="text-xs font-bold text-brown-950">Search Any Creator on 𝕏</p>
+              <p className="text-xs font-bold text-brown-950">Search any creator on 𝕏</p>
               <p className="text-[11px] text-brown-500 max-w-xs mx-auto mt-0.5">
-                Type any 𝕏 handle above to generate a private shielded escrow address and send ZEC.
+                Enter an 𝕏 handle above to send a private ZEC tip.
               </p>
             </div>
           )}
@@ -891,12 +927,12 @@ export function TipModal({ isOpen, onClose, onSuccess, inline = false }: TipModa
             </button>
           </div>
 
-          {/* Payment Method Switcher: Native ZEC vs Multi-Currency Bridge */}
-          <div className="space-y-1.5">
+          {/* Payment Method Switcher: Native ZEC vs Cross-Chain */}
+          <div className="space-y-2">
             <label className="text-xs font-semibold text-brown-900 block">
-              Payment Currency
+              Currency
             </label>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 p-1 bg-butter-50 border border-butter-200 rounded-2xl">
+            <div className="grid grid-cols-2 gap-2 p-1 bg-butter-50 border border-butter-200 rounded-2xl">
               <button
                 type="button"
                 onClick={() => setPayMethod("zec")}
@@ -907,27 +943,21 @@ export function TipModal({ isOpen, onClose, onSuccess, inline = false }: TipModa
                 }`}
               >
                 <ZcashLogo className="w-4 h-4 shrink-0" />
-                <span>Shielded ZEC</span>
-                <span className="text-[10px] bg-white/20 px-1.5 py-0.5 rounded-full font-mono shrink-0">
-                  Native
-                </span>
+                <span>ZEC</span>
               </button>
 
               <button
                 type="button"
                 disabled
-                className="py-2.5 px-3 rounded-xl text-xs font-semibold transition-all flex items-center justify-center gap-1.5 whitespace-nowrap opacity-65 cursor-not-allowed text-brown-500 bg-butter-50 border border-dashed border-butter-300"
+                className="py-2.5 px-3 rounded-xl text-xs font-semibold transition-all flex items-center justify-center gap-1.5 whitespace-nowrap opacity-65 cursor-not-allowed text-brown-500 bg-butter-50"
               >
                 <ArrowRightLeft className="w-3.5 h-3.5 shrink-0" />
                 <span>Cross-Chain</span>
-                <span className="text-[10px] bg-amber-100 text-amber-800 font-semibold px-2 py-0.5 rounded-full border border-amber-300 shrink-0">
-                  Coming Soon
+                <span className="text-[10px] bg-amber-100 text-amber-800 font-semibold px-1.5 py-0.5 rounded-full shrink-0">
+                  Soon
                 </span>
               </button>
             </div>
-            <p className="text-[11px] text-brown-500">
-              Cross-chain tipping via NEAR Confidential Intents is coming soon.
-            </p>
           </div>
 
           {/* If Multi-Currency is selected: EVM Wallet & Standard Dropdown */}
@@ -1008,7 +1038,7 @@ export function TipModal({ isOpen, onClose, onSuccess, inline = false }: TipModa
 
           <div className="space-y-1.5">
             <label className="text-xs font-semibold text-brown-900">
-              Encrypted Memo / Message (Optional)
+              Message (Optional)
             </label>
             <input
               type="text"
@@ -1051,32 +1081,37 @@ export function TipModal({ isOpen, onClose, onSuccess, inline = false }: TipModa
           )}
 
           {/* Summary Box */}
-          <div className="p-4 bg-butter-50 border border-butter-200 rounded-2xl space-y-2.5 shadow-subtle">
+          <div className="p-4 bg-butter-50 border border-butter-200 rounded-2xl space-y-3 shadow-subtle">
             <div className="flex justify-between items-center text-xs">
-              <span className="text-brown-500 font-medium">Recipient:</span>
+              <span className="text-brown-500 font-medium">Recipient</span>
               <span className="font-bold text-brown-950">@{selectedUser.username}</span>
             </div>
 
             <div className="flex justify-between items-center text-xs">
-              <span className="text-brown-500 font-medium">Payment Route:</span>
-              <span className="font-bold text-brown-950">
+              <span className="text-brown-500 font-medium">Method</span>
+              <span className="font-semibold text-brown-900">
                 {payMethod === "cross_chain"
-                  ? `${selectedToken.symbol} (${selectedToken.networkName}) ➔ Shielded ZEC`
-                  : "Direct Shielded ZEC (Orchard)"}
+                  ? `${selectedToken.symbol} (${selectedToken.networkName}) → ZEC`
+                  : "Shielded ZEC"}
               </span>
+            </div>
+
+            <div className="flex justify-between items-center text-xs">
+              <span className="text-brown-500 font-medium">Claim Window</span>
+              <span className="font-medium text-brown-700">30 days</span>
             </div>
 
             {payMethod === "cross_chain" && (
               <>
                 <div className="flex justify-between items-center text-xs pb-1 border-b border-butter-200">
-                  <span className="text-brown-500 font-medium">Deposit Asset:</span>
+                  <span className="text-brown-500 font-medium">Deposit Asset</span>
                   <span className="font-mono font-bold text-amber-900">
                     {tokenDepositAmount} {selectedToken.symbol}{" "}
                     <span className="text-brown-500 font-normal">({selectedToken.networkName})</span>
                   </span>
                 </div>
                 <div className="flex justify-between items-center text-xs pb-1 border-b border-butter-200">
-                  <span className="text-brown-500 font-medium">Payer EVM Wallet:</span>
+                  <span className="text-brown-500 font-medium">Payer Wallet</span>
                   <span className="font-mono font-bold text-brown-900">
                     {walletAddress ? truncateAddress(walletAddress, 8, 6) : "Will prompt wallet"}
                   </span>
@@ -1084,8 +1119,8 @@ export function TipModal({ isOpen, onClose, onSuccess, inline = false }: TipModa
               </>
             )}
 
-            <div className="flex justify-between items-center pt-1">
-              <span className="text-xs text-brown-500 font-medium">Recipient Receives:</span>
+            <div className="flex justify-between items-center pt-2 border-t border-butter-200">
+              <span className="text-xs text-brown-500 font-medium">Amount</span>
               <div className="text-right">
                 <span className="font-mono font-bold text-2xl text-brown-950">
                   {getEffectiveZecAmount()} ZEC
@@ -1101,32 +1136,6 @@ export function TipModal({ isOpen, onClose, onSuccess, inline = false }: TipModa
                 &ldquo;{memo}&rdquo;
               </div>
             )}
-          </div>
-
-          {/* Prominent Label Badge across modals as required */}
-          <div className="p-3 bg-gradient-to-r from-butter-50 to-emerald-50/40 rounded-2xl border border-emerald-200/80 flex items-center gap-2.5 text-xs text-brown-900 shadow-subtle">
-            <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
-            <div className="text-[11px] leading-tight">
-              <span className="font-bold block text-brown-950">
-                Private tip powered by Zcash + cross-chain settlement
-              </span>
-              <span className="text-brown-600">
-                Recipient claims completely shielded into their Orchard / Sapling wallet.
-              </span>
-            </div>
-          </div>
-
-          {/* 30-Day Escrow Notice */}
-          <div className="p-3 bg-amber-50/80 rounded-2xl border border-amber-200/80 flex items-center gap-2.5 text-xs text-amber-950 shadow-subtle">
-            <Clock className="w-4 h-4 text-amber-700 shrink-0" />
-            <div className="text-[11px] leading-tight">
-              <span className="font-bold block text-amber-950">
-                30-Day Escrow Window
-              </span>
-              <span className="text-amber-800">
-                Tips are held safely in shielded escrow for 30 days for @{selectedUser.username} to claim.
-              </span>
-            </div>
           </div>
 
           {/* Privacy Toggle */}
@@ -1513,27 +1522,17 @@ export function TipModal({ isOpen, onClose, onSuccess, inline = false }: TipModa
                         </span>
                       </div>
                       <div className="p-2.5 bg-butter-100 border border-butter-200 rounded-xl text-brown-400">
-                        <span className="text-[10px] uppercase font-bold text-brown-400 block">3. Shielded Escrow</span>
-                        <span className="text-xs font-bold text-brown-500 block mt-0.5">Vault deposit</span>
+                        <span className="text-[10px] uppercase font-bold text-brown-400 block">3. Complete</span>
+                        <span className="text-xs font-bold text-brown-500 block mt-0.5">Ready to claim</span>
                       </div>
                     </div>
 
-                    <div className="p-3 bg-amber-500/10 border border-amber-500/30 rounded-xl flex items-center justify-center gap-2 text-xs text-amber-900 font-medium animate-pulse">
-                      <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
-                      <span>⚡ Please keep this tab open until the transaction is confirmed on-chain.</span>
-                    </div>
+                    <p className="text-[11px] text-brown-600 text-center">
+                      Confirming on Zcash (~75 seconds)...
+                    </p>
                   </div>
                 ) : (
                   <>
-                    <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-2xl flex items-start gap-2.5 text-xs text-emerald-950 text-left mb-3 shadow-subtle">
-                      <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-                      <div className="space-y-0.5">
-                        <span className="font-bold">🛡️ 100% Shielded Inflow (Total Tipper Privacy)</span>
-                        <p className="text-[11px] text-emerald-900 leading-relaxed">
-                          Send this payment from your wallet&apos;s shielded balance in Zashi or YWallet for complete on-chain privacy.
-                        </p>
-                      </div>
-                    </div>
                     <QRDisplay
                       value={buildZip321Uri({
                         address: generatedEscrowAddress,
@@ -1546,28 +1545,20 @@ export function TipModal({ isOpen, onClose, onSuccess, inline = false }: TipModa
                       onPaymentConfirmed={(txid) => handleFundTip(txid)}
                     />
 
-                    {/* Transaction Hash Input for manual verification */}
-                    <div className="p-3.5 bg-butter-50 border border-butter-200 rounded-2xl space-y-2">
-                      <label className="text-[11px] font-bold text-brown-900 block">
-                        Transaction Hash (txid)
+                    {/* Optional Transaction Hash confirmation for external wallets */}
+                    <div className="p-3.5 bg-butter-50 border border-butter-200 rounded-2xl space-y-2.5">
+                      <label className="text-xs font-semibold text-brown-900 block">
+                        Already sent? Paste transaction ID (txid)
                       </label>
-                      <div className="flex items-center gap-2">
-                        <Input
-                          value={fundingTxidInput}
-                          onChange={(e) => {
-                            setFundingTxidInput(e.target.value);
-                            setErrorNotice(null);
-                          }}
-                          placeholder="Paste Zcash transaction hash..."
-                          className="text-xs font-mono"
-                        />
-                      </div>
-                      <p className="text-[10px] text-brown-500">
-                        Sent from Zashi, Ywallet, or Zingo? Paste the transaction ID here to record on-chain proof.
-                      </p>
-                    </div>
-
-                    <div className="pt-1 text-center space-y-2">
+                      <Input
+                        value={fundingTxidInput}
+                        onChange={(e) => {
+                          setFundingTxidInput(e.target.value);
+                          setErrorNotice(null);
+                        }}
+                        placeholder="Paste Zcash txid..."
+                        className="text-xs font-mono"
+                      />
                       <Button
                         onClick={() => handleFundTip()}
                         variant="primary"
@@ -1575,7 +1566,7 @@ export function TipModal({ isOpen, onClose, onSuccess, inline = false }: TipModa
                         isLoading={isFundingTip}
                         disabled={!fundingTxidInput.trim() || isFundingTip}
                       >
-                        <span>Confirm On-Chain Funding</span>
+                        <span>Confirm Payment</span>
                         <ArrowRight className="w-4 h-4" />
                       </Button>
                     </div>
@@ -1595,10 +1586,10 @@ export function TipModal({ isOpen, onClose, onSuccess, inline = false }: TipModa
           </div>
 
           <div>
-            <h4 className="text-xl font-bold text-brown-950">Tip Dispatched to Escrow!</h4>
+            <h4 className="text-xl font-bold text-brown-950">Tip Sent!</h4>
             <p className="text-xs text-brown-500 mt-1 max-w-xs mx-auto">
-              <strong>{swapOrder ? swapOrder.zecAmount : getEffectiveZecAmount()} ZEC</strong> is safely funded and waiting for{" "}
-              <strong>@{selectedUser.username}</strong> in the shielded escrow pool.
+              <strong>{swapOrder ? swapOrder.zecAmount : getEffectiveZecAmount()} ZEC</strong> is ready for{" "}
+              <strong>@{selectedUser.username}</strong> to claim.
             </p>
           </div>
 

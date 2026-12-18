@@ -3,20 +3,16 @@
 import React, { useState, useEffect } from "react";
 import { QRCodeSVG } from "qrcode.react";
 import {
-  Check,
-  Copy,
   Wallet,
   Smartphone,
   CheckCircle2,
   Loader2,
   ArrowRight,
   AlertCircle,
-  Download,
-  ExternalLink,
   ShieldCheck,
-  Sparkles,
 } from "lucide-react";
 import { Button } from "./Button";
+import { ManualZcashPaymentCard } from "./ManualZcashPaymentCard";
 import { truncateAddress } from "@/lib/utils";
 import {
   detectAvailableWallets,
@@ -45,7 +41,6 @@ export function QRDisplay({
   onPaymentConfirmed,
   onOpenWallet,
 }: QRDisplayProps) {
-  const [copied, setCopied] = useState(false);
   const [walletInfo, setWalletInfo] = useState<WalletDetectionResult>({
     hasNoir: false,
     hasKeystop: false,
@@ -104,12 +99,6 @@ export function QRDisplay({
       clearTimeout(timer3);
     };
   }, []);
-
-  const handleCopy = () => {
-    navigator.clipboard.writeText(address);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
-  };
 
   // 1. Desktop Browser Wallet Connect & Sign
   const handlePayWithBrowserWallet = async () => {
@@ -214,37 +203,15 @@ export function QRDisplay({
             <div className="p-5 bg-white border border-butter-300 rounded-3xl space-y-4 text-left shadow-subtle">
               {/* Mobile View: Zcash Mobile Deep Link */}
               {walletInfo.isMobile ? (
-                <div className="space-y-3.5">
-                  <div className="flex items-start gap-3 p-3.5 bg-butter-50 border border-butter-200 rounded-2xl">
-                    <div className="w-10 h-10 rounded-xl bg-brown-900 text-white flex items-center justify-center font-bold text-sm shadow-subtle shrink-0 mt-0.5">
-                      🛡️
-                    </div>
-                    <div className="space-y-1">
-                      <p className="text-xs font-bold text-brown-950">Zcash Mobile Wallet</p>
-                      <p className="text-[11px] text-brown-600 leading-relaxed">
-                        Tapping below will open your mobile wallet (Zashi, YWallet, Noir) with recipient address, amount, and memo pre-filled.
-                      </p>
-                    </div>
-                  </div>
-
+                <div className="space-y-3">
                   <a
                     href={standardUri}
-                    className="w-full h-12 inline-flex items-center justify-center gap-2 bg-brown-900 text-white hover:bg-brown-950 rounded-2xl text-sm font-bold transition-all shadow-elevated active:scale-95"
+                    className="w-full h-11 inline-flex items-center justify-center gap-2 bg-brown-900 text-white hover:bg-brown-950 rounded-2xl text-sm font-bold transition-all shadow-elevated active:scale-95"
                   >
                     <Smartphone className="w-4 h-4 text-butter-200" />
-                    <span>Open & Pay in Mobile Wallet</span>
-                    <ArrowRight className="w-4 h-4 text-butter-200 ml-auto" />
+                    <span>Open &amp; Pay in Mobile Wallet</span>
+                    <ArrowRight className="w-4 h-4 text-butter-200 ml-1" />
                   </a>
-
-                  <div className="p-3 bg-butter-100/60 border border-butter-200/80 rounded-xl text-left space-y-1.5">
-                    <p className="text-[11px] text-brown-800 leading-snug flex items-start gap-1.5 font-medium">
-                      <Sparkles className="w-3.5 h-3.5 text-brown-900 shrink-0 mt-0.5" />
-                      <span><strong>Direct to Send:</strong> Zcash mobile wallets open straight to the review/send payment screen. No separate &ldquo;connect wallet&rdquo; prompt is required.</span>
-                    </p>
-                    <p className="text-[11px] text-brown-500 leading-snug pl-5">
-                      If your wallet doesn&apos;t open automatically, use the <strong>Scan QR Code</strong> tab or copy the escrow address below.
-                    </p>
-                  </div>
                 </div>
               ) : (
                 /* Desktop View: Browser Extension Signing */
@@ -292,7 +259,7 @@ export function QRDisplay({
                           onClick={() => setPaymentMode("qr")}
                           className="inline-flex items-center gap-1 text-[11px] font-bold text-brown-950 underline"
                         >
-                          <span>Scan QR with Mobile (Zashi, YWallet, Zingo!)</span>
+                          <span>Scan QR with a mobile wallet</span>
                         </button>
                       </div>
                     </div>
@@ -330,7 +297,7 @@ export function QRDisplay({
                       onClick={() => setPaymentMode("qr")}
                       className="text-[11px] text-brown-600 hover:text-brown-950 font-semibold underline transition-colors"
                     >
-                      Prefer mobile app? Scan ZIP-321 QR code
+                      Pay from another device? Scan QR code
                     </button>
                   </div>
                 </div>
@@ -341,13 +308,13 @@ export function QRDisplay({
               <div className="w-12 h-12 rounded-full bg-emerald-100 text-emerald-700 flex items-center justify-center mx-auto">
                 <CheckCircle2 className="w-6 h-6" />
               </div>
-              <p className="text-sm font-bold text-emerald-950">Payment Signed & Broadcasted!</p>
+              <p className="text-sm font-bold text-emerald-950">Payment Signed &amp; Broadcasted</p>
               <p className="text-[11px] font-mono text-emerald-800 break-all truncate max-w-xs mx-auto">
                 Txid: {truncateAddress(txSuccess, 10, 8)}
               </p>
               <div className="pt-2 flex items-center justify-center gap-1 text-[11px] font-bold text-emerald-700">
                 <ShieldCheck className="w-3.5 h-3.5" />
-                <span>NU5 Orchard Shielded Escrow</span>
+                <span>Shielded Payment Confirmed</span>
               </div>
             </div>
           )}
@@ -370,29 +337,18 @@ export function QRDisplay({
             </div>
           </div>
           <p className="text-[11px] text-brown-500">
-            Scan with Zashi, YWallet, or Zingo! on your phone to fund escrow deposit address
+            Scan with ZODL, Zingo!, or any Zcash wallet
           </p>
         </div>
       )}
 
-      {/* Copy Address Bar */}
-      <div className="w-full p-2.5 bg-butter-50 border border-butter-200 rounded-2xl flex items-center justify-between gap-2 text-left">
-        <div className="min-w-0 flex-1">
-          <p className="text-[10px] uppercase font-bold text-brown-400 tracking-wider">
-            Escrow Deposit Address
-          </p>
-          <p className="text-xs font-mono font-medium text-brown-800 truncate">
-            {truncateAddress(address, 12, 10)}
-          </p>
-        </div>
-        <button
-          onClick={handleCopy}
-          className="p-1.5 rounded-lg text-brown-700 hover:bg-white hover:shadow-subtle transition-all shrink-0 border border-transparent hover:border-butter-200"
-          title="Copy full address"
-        >
-          {copied ? <Check className="w-4 h-4 text-emerald-600" /> : <Copy className="w-4 h-4" />}
-        </button>
-      </div>
+      {/* Manual Copy Fields (Address, Exact Amount, and Memo if shielded) */}
+      <ManualZcashPaymentCard
+        address={address}
+        amountZec={amountZec}
+        memo={memo}
+        addressLabel="Deposit Address"
+      />
     </div>
   );
 }

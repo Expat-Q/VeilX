@@ -889,7 +889,7 @@ export const dbService = {
       await connectToDatabase();
       isMongo = true;
       pendingTips = await Tip.find({
-        status: { $in: ["CLAIMING", "PENDING_VERIFICATION"] },
+        status: { $in: ["CLAIMING", "PENDING_VERIFICATION", "FUNDING_DETECTED"] },
       }).limit(50).lean();
     } catch (e) {
       if (IS_PRODUCTION) {
@@ -1565,6 +1565,7 @@ export const dbService = {
     amountZec: number;
     memo?: string;
     recipientShieldedUa: string;
+    directToCreator?: boolean;
   }) {
     if (typeof params.amountZec !== "number" || isNaN(params.amountZec) || !isFinite(params.amountZec) || params.amountZec <= 0.0001) {
       throw new Error("INVALID_AMOUNT: Amount must be a positive number greater than the 0.0001 ZEC network miner fee.");
@@ -1575,7 +1576,15 @@ export const dbService = {
     }
 
     const reqId = new mongoose.Types.ObjectId().toString();
-    const { address: transparentEscrow } = deriveTipEscrowKeypair(reqId, ACTIVE_NETWORK);
+    const isShieldedUa =
+      params.recipientShieldedUa.startsWith("u1") ||
+      params.recipientShieldedUa.startsWith("zu1") ||
+      params.recipientShieldedUa.startsWith("utest1") ||
+      params.recipientShieldedUa.startsWith("zutest1");
+    const transparentEscrow =
+      params.directToCreator && isShieldedUa
+        ? params.recipientShieldedUa
+        : deriveTipEscrowKeypair(reqId, ACTIVE_NETWORK).address;
 
     const payload = {
       _id: reqId,
@@ -1757,6 +1766,7 @@ export const dbService = {
     title: string;
     amountZec: number;
     recipientShieldedUa: string;
+    directToCreator?: boolean;
   }) {
     if (typeof params.amountZec !== "number" || isNaN(params.amountZec) || !isFinite(params.amountZec) || params.amountZec <= 0.0001) {
       throw new Error("INVALID_AMOUNT: Amount must be a positive number greater than the 0.0001 ZEC network miner fee.");
@@ -1767,7 +1777,15 @@ export const dbService = {
     }
 
     const slug = `inv_${crypto.randomBytes(4).toString("hex")}`;
-    const { address: transparentEscrow } = deriveTipEscrowKeypair(slug, ACTIVE_NETWORK);
+    const isShieldedUa =
+      params.recipientShieldedUa.startsWith("u1") ||
+      params.recipientShieldedUa.startsWith("zu1") ||
+      params.recipientShieldedUa.startsWith("utest1") ||
+      params.recipientShieldedUa.startsWith("zutest1");
+    const transparentEscrow =
+      params.directToCreator && isShieldedUa
+        ? params.recipientShieldedUa
+        : deriveTipEscrowKeypair(slug, ACTIVE_NETWORK).address;
 
     const payload = {
       creatorUserId: params.creatorUserId,

@@ -3,8 +3,11 @@ import { dbService } from "@/lib/db-service";
 import { getCurrentUser } from "@/lib/auth";
 import { zallet } from "@/lib/zcash";
 import { isZnsNameFormat, resolveUserBoundZnsPayoutAddress } from "@/lib/zns";
+import { connectToDatabase } from "@/lib/mongodb";
+import { User } from "@/models/User";
 import { lookupTwitterUser } from "@/lib/twitter";
-import { rateLimit, getClientIp } from "@/lib/rate-limit";
+import { rateLimitDistributed, getClientIp } from "@/lib/rate-limit";
+import { isSameXAccount } from "@/lib/utils";
 
 export async function GET(req: NextRequest) {
   try {
@@ -49,7 +52,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
     const ip = getClientIp(req);
-    const rl = rateLimit(`create_req_${user.xUserId}_${ip}`, { limit: 20, windowMs: 60000 });
+    const rl = await rateLimitDistributed(`create_req_${user.xUserId}_${ip}`, { limit: 20, windowMs: 60000 });
     if (!rl.success) {
       return NextResponse.json(
         { error: `RATE_LIMIT_EXCEEDED: Too many requests. Retry in ${rl.resetSeconds}s.` },
@@ -68,6 +71,13 @@ export async function POST(req: NextRequest) {
     }
 
     const cleanTarget = targetUsername.replace(/^@+/, "").trim();
+    if (isSameXAccount({ xUsername: user.xUsername, xUserId: user.xUserId }, { xUsername: cleanTarget })) {
+      return NextResponse.json(
+        { error: "You cannot request a payment from yourself." },
+        { status: 400 }
+      );
+    }
+
     let resolvedTargetXUserId: string | undefined;
     try {
       const targetProfile = await lookupTwitterUser(cleanTarget);
@@ -76,6 +86,16 @@ export async function POST(req: NextRequest) {
       }
     } catch {
       // fallback to handle-based snapshot if X API is unavailable
+    }
+
+    if (
+      resolvedTargetXUserId &&
+      isSameXAccount({ xUsername: user.xUsername, xUserId: user.xUserId }, { xUsername: cleanTarget, xUserId: resolvedTargetXUserId })
+    ) {
+      return NextResponse.json(
+        { error: "You cannot request a payment from yourself." },
+        { status: 400 }
+      );
     }
 
     let resolvedUa = typeof recipientShieldedUa === "string" ? recipientShieldedUa.trim() : "";
@@ -104,6 +124,9 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    // Keep escrow verification active until dedicated creator-UIVK scanner is wired into verifyPaymentTransaction
+    const directToCreator = false;
+
     const request = await dbService.createRequest({
       requesterUserId: user.userId,
       requesterUsername: user.xUsername,
@@ -112,6 +135,7 @@ export async function POST(req: NextRequest) {
       amountZec: parsedAmount,
       memo: memo?.trim(),
       recipientShieldedUa: resolvedUa,
+      directToCreator,
     });
 
     return NextResponse.json({ success: true, request });

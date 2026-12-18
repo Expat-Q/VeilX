@@ -121,6 +121,53 @@ export async function getTwitterMe(accessToken: string) {
   return json.data;
 }
 
+export function upgradeTwitterAvatarUrl(url?: string | null, handle?: string): string {
+  const cleanHandle = (handle || "").replace(/^@+/, "").trim();
+  if (url && typeof url === "string" && url.trim()) {
+    const trimmed = url.trim();
+    if (trimmed.includes("unavatar.io") && !trimmed.includes("fallback=")) {
+      return `${trimmed}${trimmed.includes("?") ? "&" : "?"}fallback=false`;
+    }
+    return trimmed.replace("_normal.", "_400x400.");
+  }
+  return cleanHandle ? `https://unavatar.io/x/${cleanHandle}?fallback=false` : "";
+}
+
+// Short cooldown timestamp when X API v2 returns 402/429 so searches don't stall on depleted credits
+let twitterApiV2CooldownUntil = 0;
+
+function parseVxOrFxUser(data: any, cleanHandle: string) {
+  if (!data || typeof data !== "object") return null;
+  // VxTwitter shape: top-level { id, name, screen_name, description, followers_count, following_count, profile_image_url }
+  if (data.screen_name || data.profile_image_url || data.id) {
+    return {
+      xUserId: data.id ? String(data.id) : `unresolved:${cleanHandle}`,
+      name: data.name || cleanHandle,
+      username: data.screen_name || cleanHandle,
+      bio: data.description || undefined,
+      profileImageUrl: upgradeTwitterAvatarUrl(data.profile_image_url, data.screen_name || cleanHandle),
+      isVerified: Boolean(data.verified),
+      followersCount: typeof data.followers_count === "number" ? data.followers_count : undefined,
+      followingCount: typeof data.following_count === "number" ? data.following_count : undefined,
+    };
+  }
+  // FxTwitter shape: { code: 200, user: { id, name, screen_name, description, avatar_url, followers, following } }
+  if (data.code === 200 && data.user) {
+    const u = data.user;
+    return {
+      xUserId: u.id ? String(u.id) : `unresolved:${cleanHandle}`,
+      name: u.name || cleanHandle,
+      username: u.screen_name || cleanHandle,
+      bio: u.description || undefined,
+      profileImageUrl: upgradeTwitterAvatarUrl(u.avatar_url, u.screen_name || cleanHandle),
+      isVerified: Boolean(u.verification?.verified),
+      followersCount: typeof u.followers === "number" ? u.followers : undefined,
+      followingCount: typeof u.following === "number" ? u.following : undefined,
+    };
+  }
+  return null;
+}
+
 export async function lookupTwitterUser(username: string) {
   const cleanHandle = (username || "").replace(/^@+/, "").trim();
   if (!/^[a-zA-Z0-9_]{1,15}$/.test(cleanHandle)) {
@@ -128,40 +175,44 @@ export async function lookupTwitterUser(username: string) {
   }
   const encodedHandle = encodeURIComponent(cleanHandle);
 
-  // 1. Primary: Query FixTweet public profile resolver
-  try {
-    const fxRes = await fetch(`https://api.fxtwitter.com/${encodedHandle}`, {
-      headers: {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-        Accept: "application/json",
-      },
-    });
+  // 1. Primary: Query VxTwitter & FxTwitter concurrently with tight timeouts (fast, avoids 5s stall)
+  const headers = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+    Accept: "application/json",
+  };
 
-    if (fxRes.ok) {
-      const fxData = await fxRes.json();
-      if (fxData.code === 200 && fxData.user) {
-        const u = fxData.user;
-        return {
-          xUserId: u.id || `x_${cleanHandle}`,
-          name: u.name || cleanHandle,
-          username: u.screen_name || cleanHandle,
-          bio: u.description || undefined,
-          profileImageUrl: u.avatar_url
-            ? u.avatar_url.replace("_normal", "_400x400")
-            : `https://unavatar.io/x/${cleanHandle}`,
-          isVerified: u.verification?.verified ?? false,
-          followersCount: typeof u.followers === "number" ? u.followers : undefined,
-          followingCount: typeof u.following === "number" ? u.following : undefined,
-        };
-      }
+  try {
+    const publicProfile = await Promise.any([
+      fetch(`https://api.vxtwitter.com/${encodedHandle}`, {
+        headers,
+        signal: AbortSignal.timeout(2200),
+      }).then(async (res) => {
+        if (!res.ok) throw new Error(`vx_http_${res.status}`);
+        const parsed = parseVxOrFxUser(await res.json(), cleanHandle);
+        if (!parsed) throw new Error("vx_empty");
+        return parsed;
+      }),
+      fetch(`https://api.fxtwitter.com/${encodedHandle}`, {
+        headers,
+        signal: AbortSignal.timeout(2200),
+      }).then(async (res) => {
+        if (!res.ok) throw new Error(`fx_http_${res.status}`);
+        const parsed = parseVxOrFxUser(await res.json(), cleanHandle);
+        if (!parsed) throw new Error("fx_empty");
+        return parsed;
+      }),
+    ]);
+
+    if (publicProfile) {
+      return publicProfile;
     }
-  } catch (e) {
-    console.warn("FxTwitter lookup error:", e);
+  } catch {
+    // Public resolvers failed or timed out; try official X API v2 if active
   }
 
-  // 2. Secondary: If Twitter Bearer token is configured, query official Twitter API v2
+  // 2. Secondary: If Twitter Bearer token is configured and not in credit/rate cooldown, query official X API v2
   const bearerToken = process.env.TWITTER_BEARER_TOKEN;
-  if (bearerToken) {
+  if (bearerToken && Date.now() >= twitterApiV2CooldownUntil) {
     try {
       const cleanToken = decodeURIComponent(bearerToken.trim());
       const res = await fetch(
@@ -170,6 +221,7 @@ export async function lookupTwitterUser(username: string) {
           headers: {
             Authorization: `Bearer ${cleanToken}`,
           },
+          signal: AbortSignal.timeout(2500),
         }
       );
 
@@ -181,14 +233,14 @@ export async function lookupTwitterUser(username: string) {
             name: json.data.name || cleanHandle,
             username: json.data.username || cleanHandle,
             bio: json.data.description || undefined,
-            profileImageUrl: json.data.profile_image_url
-              ? json.data.profile_image_url.replace("_normal", "_400x400")
-              : `https://unavatar.io/x/${cleanHandle}`,
+            profileImageUrl: upgradeTwitterAvatarUrl(json.data.profile_image_url, json.data.username || cleanHandle),
             isVerified: json.data.verified ?? false,
             followersCount: json.data.public_metrics?.followers_count,
             followingCount: json.data.public_metrics?.following_count,
           };
         }
+      } else if (res.status === 402 || res.status === 429) {
+        twitterApiV2CooldownUntil = Date.now() + 5 * 60 * 1000;
       }
     } catch (e) {
       console.warn("Twitter API v2 lookup error:", e);
@@ -201,7 +253,7 @@ export async function lookupTwitterUser(username: string) {
     name: cleanHandle.charAt(0).toUpperCase() + cleanHandle.slice(1),
     username: cleanHandle,
     bio: undefined,
-    profileImageUrl: `https://unavatar.io/x/${cleanHandle}`,
+    profileImageUrl: `https://unavatar.io/x/${cleanHandle}?fallback=false`,
     isVerified: false,
     followersCount: undefined,
     followingCount: undefined,

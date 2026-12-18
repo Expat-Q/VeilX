@@ -30,6 +30,7 @@ export default function Home() {
     referralPoints?: number;
   } | null>(null);
   const [activeHub, setActiveHub] = useState<DashboardHub>("home");
+  const [receiveTab, setReceiveTab] = useState<"request" | "paylink">("request");
 
   // Modal open states
   const [isLoginOpen, setIsLoginOpen] = useState(false);
@@ -133,15 +134,19 @@ export default function Home() {
                 user={user}
                 activeHub={activeHub}
                 onSelectHub={setActiveHub}
+                activeReceiveTab={receiveTab}
+                onSelectReceiveTab={setReceiveTab}
                 onOpenTip={() => {
                   setActiveHub("send");
                   if (typeof window !== "undefined") window.scrollTo({ top: 0, behavior: "smooth" });
                 }}
                 onOpenRequest={() => {
+                  setReceiveTab("request");
                   setActiveHub("receive");
                   if (typeof window !== "undefined") window.scrollTo({ top: 0, behavior: "smooth" });
                 }}
                 onOpenPayLink={() => {
+                  setReceiveTab("paylink");
                   setActiveHub("receive");
                   if (typeof window !== "undefined") window.scrollTo({ top: 0, behavior: "smooth" });
                 }}

@@ -8,8 +8,157 @@ import {
   getNoirWallet,
   isNoirWalletInstalled,
   detectProvider,
-  ZcashAPI,
+  ZcashClient,
 } from "@noir-wallet/sdk";
+
+export type ActiveZcashNet = "mainnet" | "testnet";
+
+export function getActiveExpectedNetwork(): ActiveZcashNet {
+  return process.env.NEXT_PUBLIC_ZCASH_NETWORK === "testnet" ? "testnet" : "mainnet";
+}
+
+export function isAddressForNetwork(address: string, net: ActiveZcashNet): boolean {
+  const clean = (address || "").trim();
+  if (!clean || clean === "shielded_connected") return false;
+  if (net === "testnet") {
+    return (
+      clean.startsWith("tm") ||
+      clean.startsWith("t2") ||
+      clean.startsWith("utest1") ||
+      clean.startsWith("zutest1") ||
+      clean.startsWith("tutest1") ||
+      clean.startsWith("ztestsapling1")
+    );
+  }
+  return (
+    clean.startsWith("t1") ||
+    clean.startsWith("t3") ||
+    clean.startsWith("u1") ||
+    clean.startsWith("zu1") ||
+    clean.startsWith("tu1") ||
+    clean.startsWith("zs1")
+  );
+}
+
+function getActiveZcashClient(): ZcashClient | null {
+  if (typeof window === "undefined") return null;
+  const noir = getNoirWallet();
+  if (noir?.zcash) return noir.zcash;
+  if ((window as any).noirwallet?.zcash) {
+    return new ZcashClient((window as any).noirwallet.zcash);
+  }
+  return null;
+}
+
+export async function getConnectedNoirAccounts(): Promise<{
+  shielded?: string;
+  transparent?: string;
+} | null> {
+  const client = getActiveZcashClient();
+  if (!client || typeof client.getAccounts !== "function") return null;
+  try {
+    const res = await client.getAccounts();
+    if (!res) return null;
+    return {
+      shielded: res.shielded || res.accounts?.[0]?.addresses?.shielded,
+      transparent: res.transparent || res.accounts?.[0]?.addresses?.transparent,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function getNoirBalance(): Promise<{
+  totalZec: number;
+  shieldedZec: number;
+  transparentZec: number;
+  isLocked?: boolean;
+} | null> {
+  const client = getActiveZcashClient();
+  if (!client || typeof client.getBalance !== "function") return null;
+  try {
+    const bal: any = await client.getBalance();
+    const parseVal = (v: any): number => {
+      if (typeof v === "number") return Number.isFinite(v) ? v : 0;
+      if (typeof v === "string") {
+        const n = parseFloat(v);
+        return Number.isFinite(n) ? n : 0;
+      }
+      return 0;
+    };
+    const shieldedZec = parseVal(bal?.shielded ?? bal?.accounts?.[0]?.balance?.shielded);
+    const transparentZec = parseVal(bal?.transparent ?? bal?.accounts?.[0]?.balance?.transparent);
+    const totalZec = parseVal(bal?.total ?? shieldedZec + transparentZec);
+    return { totalZec, shieldedZec, transparentZec, isLocked: false };
+  } catch (err: any) {
+    const msg = String(err?.message || "").toLowerCase();
+    if (msg.includes("lock") || msg.includes("unlock")) {
+      return { totalZec: 0, shieldedZec: 0, transparentZec: 0, isLocked: true };
+    }
+    return null;
+  }
+}
+
+export async function disconnectNoirWallet(): Promise<void> {
+  const client = getActiveZcashClient();
+  if (client && typeof client.disconnect === "function") {
+    await client.disconnect().catch(() => {});
+  }
+}
+
+export async function signMessageWithNoir(message: string): Promise<{
+  signature: string;
+  pubkey?: string;
+  address?: string;
+}> {
+  const client = getActiveZcashClient();
+  if (!client || typeof client.signMessage !== "function") {
+    throw new Error("NOIR_SIGN_UNAVAILABLE: Noir Wallet 2.x is required for message signing.");
+  }
+  const res: any = await client.signMessage(message);
+  const signature = typeof res === "string" ? res : res?.signature || res?.signatureHex;
+  if (!signature) {
+    throw new Error("Wallet did not return a message signature.");
+  }
+  return {
+    signature,
+    pubkey: res?.pubkey || res?.publicKey || res?.publicKeyHex,
+    address: res?.address,
+  };
+}
+
+export async function exportNoirViewingKey(): Promise<{
+  viewingKey: string;
+  walletAddress?: string;
+}> {
+  let client = getActiveZcashClient();
+  if (!client && typeof window !== "undefined") {
+    await detectProvider(800).catch(() => null);
+    client = getActiveZcashClient();
+  }
+  if (!client || typeof client.exportViewingKey !== "function") {
+    throw new Error("NOIR_VK_UNAVAILABLE: Install or upgrade Noir Wallet extension to import viewing keys.");
+  }
+
+  // Always call connect() first so Noir pops up to unlock & approve the site (just like EVM wallets)
+  let walletAddress: string | undefined;
+  try {
+    const conn = await client.connect();
+    walletAddress =
+      conn?.shielded ||
+      conn?.accounts?.[0]?.addresses?.shielded ||
+      conn?.transparent ||
+      conn?.accounts?.[0]?.addresses?.transparent;
+  } catch (err: any) {
+    throw new Error(err?.message || "Please unlock and approve Noir Wallet to continue.");
+  }
+
+  const vk = await client.exportViewingKey();
+  if (!vk || typeof vk !== "string") {
+    throw new Error("Wallet did not return a viewing key.");
+  }
+  return { viewingKey: vk.trim(), walletAddress };
+}
 
 declare global {
   interface Window {
@@ -162,9 +311,13 @@ export async function connectBrowserWallet(): Promise<{
     throw new Error("Browser window is not available");
   }
 
-  // 1. Official Noir Wallet via SDK
+  // 1. Official Noir Wallet via SDK (with brief async provider wait if still injecting)
   try {
-    const noirWallet = getNoirWallet();
+    let noirWallet = getNoirWallet();
+    if (!noirWallet && !(window as any).noirwallet && !(window as any).veilx && !window.zcash) {
+      await detectProvider(800).catch(() => null);
+      noirWallet = getNoirWallet();
+    }
     if (noirWallet && noirWallet.zcash) {
       const res = await noirWallet.zcash.connect();
       const addr =
@@ -184,10 +337,25 @@ export async function connectBrowserWallet(): Promise<{
     }
   }
 
+  // 1a. VeilX Shielded Extension (window.veilx)
+  if ((window as any).veilx && typeof (window as any).veilx.request === "function") {
+    try {
+      const accounts = await (window as any).veilx.request({ method: "zcash_requestAccounts" });
+      return {
+        address: Array.isArray(accounts)
+          ? accounts[0]
+          : accounts?.shielded || accounts?.address || "shielded_connected",
+        walletName: "VeilX Shielded Wallet",
+      };
+    } catch (e: any) {
+      throw new Error(e.message || "User rejected VeilX Wallet connection");
+    }
+  }
+
   // 1b. Direct window.noirwallet check
   if ((window as any).noirwallet?.zcash) {
     try {
-      const zcashApi = new ZcashAPI((window as any).noirwallet.zcash);
+      const zcashApi = new ZcashClient((window as any).noirwallet.zcash);
       const res = await zcashApi.connect();
       const addr =
         res.shielded ||
@@ -266,9 +434,32 @@ export async function sendBrowserTransaction(params: {
     throw new Error("Browser window is not available");
   }
 
-  // Zcash protocol constraint: memos are strictly supported only for shielded recipients (u1/utest1/zs/ztestsapling).
-  // Transparent addresses (t1/tm) will cause Noir wallet extension to reject with "Invalid params: memo is only supported for shielded recipients".
-  const isShielded = params.to.startsWith("u") || params.to.startsWith("z");
+  // ZIP-219: Block new deposits to deprecated Sapling addresses before opening wallet popup
+  if (params.to.trim().startsWith("zs1") || params.to.trim().startsWith("ztestsapling1")) {
+    throw new Error(
+      "ZIP-219: New deposits to legacy Sapling (zs1/ztestsapling1) addresses are disabled for NU8. Use a Unified Address (u1/zu1)."
+    );
+  }
+
+  // Strict network-prefix guard (Phase 1): prevent Mainnet/Testnet cross-sends before opening wallet popup
+  const expectedNet = getActiveExpectedNetwork();
+  if (!isAddressForNetwork(params.to, expectedNet)) {
+    throw new Error(
+      `NETWORK_MISMATCH: Destination address does not match active Zcash ${expectedNet} network.`
+    );
+  }
+  const connected = await getConnectedNoirAccounts();
+  const connectedAddr = connected?.shielded || connected?.transparent;
+  if (connectedAddr && !isAddressForNetwork(connectedAddr, expectedNet)) {
+    throw new Error(
+      `NETWORK_MISMATCH: Your Noir Wallet is on the wrong network. Switch Noir Wallet to Zcash ${expectedNet} in settings.`
+    );
+  }
+
+  // Zcash protocol constraint: memos are strictly supported only for shielded recipients (u1/utest1/zu1/zutest1/zs/ztestsapling).
+  // Transparent addresses (t1/tm/tu1/tutest1) will cause Noir wallet extension to reject with "Invalid params: memo is only supported for shielded recipients".
+  const isShielded =
+    params.to.startsWith("u") || params.to.startsWith("zu") || params.to.startsWith("zs") || params.to.startsWith("ztest");
   const effectiveMemo = isShielded && params.memo?.trim() ? params.memo.trim() : undefined;
 
   // 1. Official Noir Wallet via SDK
@@ -296,7 +487,7 @@ export async function sendBrowserTransaction(params: {
   // 1b. Direct window.noirwallet zcash API
   if ((window as any).noirwallet?.zcash) {
     try {
-      const zcashApi = new ZcashAPI((window as any).noirwallet.zcash);
+      const zcashApi = new ZcashClient((window as any).noirwallet.zcash);
       const txPayload: any = {
         to: params.to,
         amount: String(params.amountZec),
@@ -325,7 +516,10 @@ export async function sendBrowserTransaction(params: {
           txPayload.memo = effectiveMemo;
         }
         const res = await window.noir.sendTransaction(txPayload);
-        return { txid: res.txid || `tx_${Math.random().toString(36).substring(2, 15)}` };
+        if (!res?.txid || typeof res.txid !== "string" || !/^[0-9a-fA-F]{64}$/.test(res.txid.trim())) {
+          throw new Error("WALLET_TXID_MISSING: Wallet did not return a valid 64-character Zcash transaction ID.");
+        }
+        return { txid: res.txid.trim() };
       } else if (typeof window.noir.request === "function") {
         const txPayload: any = {
           to: params.to,

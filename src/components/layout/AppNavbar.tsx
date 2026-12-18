@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import { Bell, LogOut, CheckCircle2, Inbox, XCircle, Link as LinkIcon } from "lucide-react";
+import { ConnectWalletButton } from "@/components/wallet/ConnectWalletButton";
 
 export interface AppNavbarProps {
   user: {
@@ -209,8 +210,9 @@ export function AppNavbar({ user, onLogout }: AppNavbarProps) {
           </span>
         </div>
 
-        {/* Right: User Profile, Notification Bell & Direct Sign Out */}
+        {/* Right: Connect Wallet, User Profile, Notification Bell & Direct Sign Out */}
         <div className="flex items-center gap-2.5 shrink-0">
+          <ConnectWalletButton compact />
           <div className="flex items-center gap-2 pl-2 border-l border-butter-300">
             {user?.profileImageUrl ? (
               <img

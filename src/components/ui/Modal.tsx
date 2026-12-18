@@ -13,6 +13,7 @@ export interface ModalProps {
   className?: string;
   maxWidth?: "sm" | "md" | "lg" | "xl";
   inline?: boolean;
+  centerOnMobile?: boolean;
 }
 
 export function Modal({
@@ -24,6 +25,7 @@ export function Modal({
   className,
   maxWidth = "md",
   inline = false,
+  centerOnMobile = false,
 }: ModalProps) {
   useEffect(() => {
     if (inline) return;
@@ -53,7 +55,7 @@ export function Modal({
     return (
       <div
         className={cn(
-          "w-full bg-white border border-butter-300 rounded-2xl shadow-subtle p-6 sm:p-7 text-left",
+          "w-full bg-white border border-butter-300 rounded-2xl shadow-subtle p-4 sm:p-7 text-left",
           className
         )}
       >
@@ -69,17 +71,23 @@ export function Modal({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-6">
+    <div
+      className={cn(
+        "fixed inset-0 z-50 flex justify-center sm:items-center sm:p-6",
+        centerOnMobile ? "items-center p-4" : "items-end p-0"
+      )}
+    >
       {/* Backdrop */}
       <div
         className="fixed inset-0 bg-brown-950/60 backdrop-blur-sm transition-opacity duration-200"
         onClick={onClose}
       />
 
-      {/* Modal Card (Bottom sheet on mobile, centered card on sm+) */}
+      {/* Modal Card (Centered or bottom sheet on mobile, centered card on sm+) */}
       <div
         className={cn(
-          "relative w-full bg-white border border-butter-300 rounded-t-3xl rounded-b-none sm:rounded-[32px] shadow-modal z-10 text-left flex flex-col max-h-[92dvh] sm:max-h-[88vh] overflow-hidden",
+          "relative w-full bg-white border border-butter-300 sm:rounded-[32px] shadow-modal z-10 text-left flex flex-col max-h-[92dvh] sm:max-h-[88vh] overflow-hidden",
+          centerOnMobile ? "rounded-[32px]" : "rounded-t-3xl rounded-b-none",
           maxWidthClasses[maxWidth],
           className
         )}

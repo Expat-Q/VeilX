@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { Plus_Jakarta_Sans, JetBrains_Mono } from "next/font/google";
 import "./globals.css";
+import { WalletProvider } from "@/components/wallet/WalletProvider";
 
 const jakarta = Plus_Jakarta_Sans({
   subsets: ["latin"],
@@ -37,7 +38,7 @@ export default function RootLayout({
   return (
     <html lang="en" className={`${jakarta.variable} ${jetbrainsMono.variable}`}>
       <body className="bg-butter-100 text-brown-900 min-h-screen flex flex-col font-sans selection:bg-brown-900 selection:text-white">
-        {children}
+        <WalletProvider>{children}</WalletProvider>
       </body>
     </html>
   );

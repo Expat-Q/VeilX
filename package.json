@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "next lint",
-    "test": "npx tsx tests/regression-sprint.test.ts && npx tsx tests/failure-scenarios.test.ts && npx tsx tests/swap-settlement.test.ts && npx tsx tests/escrow-forwarder.test.ts && npx tsx tests/auth-reconciliation.test.ts && npx tsx tests/financial-validation.test.ts && npx tsx tests/phase1-critical-fixes.test.ts && npx tsx tests/phase2-api-security.test.ts && npx tsx tests/phase4-infra-schema.test.ts && npx tsx tests/hybrid-payout-forward.test.ts && npx tsx tests/pczt-tamper-resistance.test.ts && npx tsx tests/concurrency-and-security-v2.test.ts && npm run test:nu7",
+    "test": "npx tsx tests/regression-sprint.test.ts && npx tsx tests/failure-scenarios.test.ts && npx tsx tests/swap-settlement.test.ts && npx tsx tests/escrow-forwarder.test.ts && npx tsx tests/auth-reconciliation.test.ts && npx tsx tests/financial-validation.test.ts && npx tsx tests/phase1-critical-fixes.test.ts && npx tsx tests/phase2-api-security.test.ts && npx tsx tests/phase4-infra-schema.test.ts && npx tsx tests/hybrid-payout-forward.test.ts && npx tsx tests/pczt-tamper-resistance.test.ts && npx tsx tests/concurrency-and-security-v2.test.ts && npx tsx tests/nu8-phase0.test.ts && npm run test:nu7",
     "test:regression": "npx tsx tests/regression-sprint.test.ts",
     "test:failure": "npx tsx tests/failure-scenarios.test.ts",
     "test:critical": "npx tsx tests/critical-remediation.test.ts",
@@ -17,7 +17,7 @@
     "build:extension": "node extensions/nu7-wallet/scripts/package-extension.js"
   },
   "dependencies": {
-    "@noir-wallet/sdk": "^0.1.9",
+    "@noir-wallet/sdk": "^2.1.0",
     "clsx": "^2.1.1",
     "dotenv": "^16.4.5",
     "framer-motion": "^11.11.9",

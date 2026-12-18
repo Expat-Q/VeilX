@@ -4,32 +4,29 @@ import React, { useState, useRef, useEffect } from "react";
 import {
   Inbox,
   ArrowRight,
-  Sparkles,
   UserCheck,
   Search,
   Copy,
   Check,
   ExternalLink,
-  Wallet,
   Loader2,
   AlertCircle,
   X,
   CheckCircle2,
-  ShieldCheck,
   Clock,
-  Clipboard,
 } from "lucide-react";
 import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { AmountInput } from "@/components/ui/AmountInput";
+import { Avatar } from "@/components/ui/Avatar";
 import { XProfileCard } from "@/components/ui/XProfileCard";
 import { XLogo } from "@/components/ui/XLogo";
 import { connectBrowserWallet, isMobileDevice } from "@/lib/wallet";
 import { validateZcashAddressFull } from "@/lib/zcash-address";
-import { NetworkMismatchAlert } from "@/components/ui/NetworkMismatchAlert";
+import { PayoutAddressField } from "@/components/ui/PayoutAddressField";
 import { useZecPrice } from "@/lib/price-service";
-import { formatZecValue } from "@/lib/utils";
+import { isSameXAccount } from "@/lib/utils";
 import {
   getRecentAccounts,
   saveRecentAccount,
@@ -55,6 +52,7 @@ export function RequestModal({ isOpen, onClose, inline = false, initialUser }: R
   const [selectedUser, setSelectedUser] = useState<any | null>(initialUser || null);
   const [liveSuggestions, setLiveSuggestions] = useState<any[]>([]);
   const [recentAccounts, setRecentAccounts] = useState<SearchedAccount[]>([]);
+  const [currentUser, setCurrentUser] = useState<{ xUsername?: string; xUserId?: string } | null>(null);
 
   useEffect(() => {
     if (isOpen) {
@@ -62,6 +60,9 @@ export function RequestModal({ isOpen, onClose, inline = false, initialUser }: R
       fetch("/api/auth/me")
         .then((r) => (r.ok ? r.json() : null))
         .then((d) => {
+          if (d?.user) {
+            setCurrentUser({ xUsername: d.user.xUsername, xUserId: d.user.xUserId });
+          }
           const boundAddr = d?.user?.znsBoundAddress || d?.user?.defaultShieldedAddress;
           if (boundAddr) {
             setShieldedUa((prev) => prev || boundAddr);
@@ -138,14 +139,19 @@ export function RequestModal({ isOpen, onClose, inline = false, initialUser }: R
             bio: user.bio || undefined,
             followersCount: typeof user.followersCount === "number" ? user.followersCount : undefined,
             followingCount: typeof user.followingCount === "number" ? user.followingCount : undefined,
-            profileImageUrl: user.profileImageUrl || `https://unavatar.io/x/${clean}`,
+            profileImageUrl: user.profileImageUrl || `https://unavatar.io/x/${clean}?fallback=false`,
             isVerified: user.isVerified ?? false,
             xUserId: user.xUserId || `x_${clean}_${Date.now()}`,
           };
-          // Append to suggestions if not duplicate
+          // Update or prepend suggestion cleanly
           setLiveSuggestions((prev) => {
-            const exists = prev.some((p) => p.username.toLowerCase() === apiUser.username.toLowerCase());
-            return exists ? prev : [apiUser, ...prev];
+            const idx = prev.findIndex((p) => p.username.toLowerCase() === apiUser.username.toLowerCase());
+            if (idx >= 0) {
+              const updated = [...prev];
+              updated[idx] = apiUser;
+              return updated;
+            }
+            return [apiUser, ...prev];
           });
         }
       } catch (err) {
@@ -153,28 +159,40 @@ export function RequestModal({ isOpen, onClose, inline = false, initialUser }: R
       } finally {
         setIsSearching(false);
       }
-    }, 400);
+    }, 220);
   };
 
   const handleSearch = async (handleToSearch?: string) => {
     const raw = handleToSearch || usernameSearch;
     if (!raw.trim()) return;
+    const clean = raw.replace("@", "").trim();
+
+    if (isSameXAccount(currentUser, { username: clean })) {
+      setSelectedUser(null);
+      setErrorNotice("You cannot request a payment from yourself.");
+      return;
+    }
+
     setIsSearching(true);
     setErrorNotice(null);
-    const clean = raw.replace("@", "").trim();
 
     try {
       const res = await fetch(`/api/users/lookup?username=${clean}`);
       const data = await res.json();
       const user = data.profile || data.user;
       if (data.success && user) {
+        if (isSameXAccount(currentUser, { username: user.username || clean, xUserId: user.xUserId })) {
+          setSelectedUser(null);
+          setErrorNotice("You cannot request a payment from yourself.");
+          return;
+        }
         const found = {
           name: user.name || clean,
           username: user.username || clean,
           bio: user.bio || undefined,
           followersCount: typeof user.followersCount === "number" ? user.followersCount : undefined,
           followingCount: typeof user.followingCount === "number" ? user.followingCount : undefined,
-          profileImageUrl: user.profileImageUrl || `https://unavatar.io/x/${clean}`,
+          profileImageUrl: user.profileImageUrl || `https://unavatar.io/x/${clean}?fallback=false`,
           isVerified: user.isVerified ?? false,
           xUserId: user.xUserId || `x_${clean}_${Date.now()}`,
         };
@@ -187,7 +205,7 @@ export function RequestModal({ isOpen, onClose, inline = false, initialUser }: R
           username: clean,
           bio: undefined,
           followersCount: undefined,
-          profileImageUrl: `https://unavatar.io/x/${clean}`,
+          profileImageUrl: `https://unavatar.io/x/${clean}?fallback=false`,
           isVerified: false,
           xUserId: `x_${clean}_${Date.now()}`,
         };
@@ -201,7 +219,7 @@ export function RequestModal({ isOpen, onClose, inline = false, initialUser }: R
         username: clean,
         bio: undefined,
         followersCount: undefined,
-        profileImageUrl: `https://unavatar.io/x/${clean}`,
+        profileImageUrl: `https://unavatar.io/x/${clean}?fallback=false`,
         isVerified: false,
         xUserId: `x_${clean}_${Date.now()}`,
       };
@@ -214,6 +232,12 @@ export function RequestModal({ isOpen, onClose, inline = false, initialUser }: R
   };
 
   const handleSelectAccount = (account: any) => {
+    if (isSameXAccount(currentUser, account)) {
+      setSelectedUser(null);
+      setErrorNotice("You cannot request a payment from yourself.");
+      return;
+    }
+    setErrorNotice(null);
     setSelectedUser(account);
     setUsernameSearch(account.username);
     setLiveSuggestions([]);
@@ -325,22 +349,28 @@ export function RequestModal({ isOpen, onClose, inline = false, initialUser }: R
       inline={inline}
       title={
         step === 1
-          ? "Request Zcash Payment"
+          ? "Payment Request"
           : step === 2
           ? `Request from @${selectedUser?.username}`
-          : "Request Link Ready!"
+          : "Request Ready"
       }
       subtitle={
         step === 1
-          ? "Search by 𝕏 handle to specify who should settle this request"
+          ? "Enter who you are requesting from"
           : step === 2
-          ? "Set amount, note, and your payout address (u1...)"
-          : "Share this link with them to settle non-custodially"
+          ? "Set amount, note, and payout address"
+          : "Share this link to get paid"
       }
     >
       {/* STEP 1: Search Target Recipient */}
       {step === 1 && (
         <div className="space-y-4 text-left">
+          {errorNotice && (
+            <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl flex items-center gap-2 text-xs text-rose-700 font-medium">
+              <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
+              <span>{errorNotice}</span>
+            </div>
+          )}
           <div className="relative flex items-center gap-2">
             <div className="relative flex-1">
               <Input
@@ -437,13 +467,10 @@ export function RequestModal({ isOpen, onClose, inline = false, initialUser }: R
                     className="w-full p-3 rounded-2xl bg-white hover:bg-butter-50 border border-butter-200 hover:border-butter-300 text-left transition-all flex items-center justify-between group shadow-subtle"
                   >
                     <div className="flex items-center gap-3 min-w-0">
-                      <img
-                        src={acc.profileImageUrl || `https://unavatar.io/x/${acc.username}`}
-                        alt={acc.name}
-                        className="w-9 h-9 rounded-full border border-butter-300 object-cover shrink-0"
-                        onError={(e) => {
-                          e.currentTarget.src = `https://unavatar.io/x/${acc.username}`;
-                        }}
+                      <Avatar
+                        src={acc.profileImageUrl || `https://unavatar.io/x/${acc.username}?fallback=false`}
+                        name={acc.name || acc.username}
+                        size="sm"
                       />
                       <div className="min-w-0">
                         <div className="flex items-center gap-1">
@@ -491,10 +518,10 @@ export function RequestModal({ isOpen, onClose, inline = false, initialUser }: R
                     className="p-2.5 rounded-2xl bg-butter-50 hover:bg-butter-100 border border-butter-300 hover:border-butter-400 text-left transition-all flex items-center justify-between gap-2 group shadow-subtle active:scale-95"
                   >
                     <div className="flex items-center gap-2 min-w-0">
-                      <img
-                        src={acc.profileImageUrl || `https://unavatar.io/x/${acc.username}`}
-                        alt={acc.name}
-                        className="w-8 h-8 rounded-full border border-butter-300 object-cover shrink-0"
+                      <Avatar
+                        src={acc.profileImageUrl || `https://unavatar.io/x/${acc.username}?fallback=false`}
+                        name={acc.name || acc.username}
+                        size="sm"
                       />
                       <div className="min-w-0">
                         <div className="flex items-center gap-1">
@@ -519,9 +546,9 @@ export function RequestModal({ isOpen, onClose, inline = false, initialUser }: R
               <div className="w-10 h-10 rounded-full bg-butter-100 flex items-center justify-center mx-auto mb-2 text-brown-600">
                 <Search className="w-5 h-5" />
               </div>
-              <p className="text-xs font-bold text-brown-950">Request ZEC from Any 𝕏 User</p>
+              <p className="text-xs font-bold text-brown-950">Request ZEC from any 𝕏 user</p>
               <p className="text-[11px] text-brown-500 max-w-xs mx-auto mt-0.5">
-                Type any 𝕏 handle above to create a private payment request link.
+                Enter their handle above to generate a private request link.
               </p>
             </div>
           )}
@@ -530,7 +557,7 @@ export function RequestModal({ isOpen, onClose, inline = false, initialUser }: R
 
       {/* STEP 2: Amount, Note & Payout Address */}
       {step === 2 && selectedUser && (
-        <div className="space-y-4 text-left">
+        <div className="space-y-5 text-left">
           {errorNotice && (
             <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl flex items-center gap-2 text-xs text-rose-700 font-medium">
               <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
@@ -572,22 +599,22 @@ export function RequestModal({ isOpen, onClose, inline = false, initialUser }: R
               setAmountZec(v);
               setErrorNotice(null);
             }}
-            label="Requested Amount (Min 0.0002 ZEC)"
+            label="Amount (ZEC)"
+            error={
+              parseFloat(amountZec) > 0 && parseFloat(amountZec) < 0.0002
+                ? "Minimum 0.0002 ZEC (covers 0.0001 ZEC network fee)"
+                : undefined
+            }
           />
-          {parseFloat(amountZec) > 0 && parseFloat(amountZec) < 0.0002 && (
-            <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 p-2 rounded-xl">
-              ⚠️ Minimum amount is 0.0002 ZEC to cover the 0.0001 ZEC Zcash network miner fee.
-            </p>
-          )}
           {parseFloat(amountZec) >= 0.0002 && (
-            <p className="text-[11px] text-brown-500 font-mono">
-              Net received in your wallet: {formatZecValue(Math.max(0, Math.round((parseFloat(amountZec) - 0.0001) * 100000000) / 100000000))} ZEC (after 0.0001 miner fee)
+            <p className="text-[11px] text-brown-500 -mt-2">
+              Includes 0.0001 ZEC network fee
             </p>
           )}
 
           <Input
-            label="Reason / Note (Optional)"
-            placeholder="e.g. Invoice for frontend design commission"
+            label="Note (Optional)"
+            placeholder="e.g. Design commission"
             value={reason}
             onChange={(e) => {
               setReason(e.target.value);
@@ -595,98 +622,17 @@ export function RequestModal({ isOpen, onClose, inline = false, initialUser }: R
             }}
           />
 
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <label className="text-xs font-bold text-brown-900">
-                Your Payout Address (u1...)
-              </label>
-              <button
-                type="button"
-                onClick={handleAutoFillWallet}
-                disabled={isAutoFilling}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-brown-900 hover:bg-brown-950 text-white rounded-lg text-xs font-bold shadow-subtle transition-all active:scale-95 disabled:opacity-60"
-              >
-                {isMobile ? (
-                  <>
-                    <Clipboard className="w-3.5 h-3.5 text-butter-200" />
-                    <span>Paste Address</span>
-                  </>
-                ) : isAutoFilling ? (
-                  <>
-                    <Loader2 className="w-3 h-3 animate-spin" />
-                    <span>Detecting Wallet...</span>
-                  </>
-                ) : (
-                  <>
-                    <Wallet className="w-3.5 h-3.5 text-butter-200" />
-                    <span>Auto-Fill Wallet</span>
-                  </>
-                )}
-              </button>
-            </div>
-
-            <Input
-              placeholder="u1... (Your personal shielded Orchard address from Zashi or YWallet)"
-              value={shieldedUa}
-              onChange={(e) => {
-                setShieldedUa(e.target.value);
-                setErrorNotice(null);
-              }}
-              className={`font-mono text-xs ${
-                addressValidation
-                  ? addressValidation.isValid
-                    ? "border-emerald-400 focus:ring-emerald-400"
-                    : "border-rose-300 focus:ring-rose-300"
-                  : ""
-              }`}
-            />
-            {addressValidation?.isNetworkMismatch ? (
-              <NetworkMismatchAlert isNetworkMismatch={true} />
-            ) : addressValidation?.isValid ? (
-              <div className="space-y-1.5">
-                {addressValidation.type === "unified" ? (
-                  <div className="p-2.5 bg-emerald-50 border border-emerald-200 rounded-xl flex items-start gap-2 text-xs text-emerald-950 animate-in fade-in">
-                    <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-                    <div className="space-y-0.5">
-                      <span className="font-bold">🛡️ Shielded Request Settlement</span>
-                      <p className="text-[11px] text-emerald-800 leading-snug">
-                        Incoming payment will be delivered straight into your private shielded balance.
-                      </p>
-                    </div>
-                  </div>
-                ) : (addressValidation.type === "p2pkh" || addressValidation.type === "p2sh") ? (
-                  <div className="p-2.5 bg-amber-50 border border-amber-300 rounded-xl flex items-start gap-2 text-xs text-amber-950 animate-in fade-in">
-                    <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                    <div className="space-y-0.5">
-                      <span className="font-bold">⚠️ Public Transparency Warning</span>
-                      <p className="text-[11px] text-amber-900 leading-snug">
-                        Anyone inspecting the public blockchain will see this payment sent to your address. Use your shielded address (<code className="font-mono font-bold text-amber-950">u1...</code>) to keep your balance confidential.
-                      </p>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="p-2.5 bg-amber-50 border border-amber-300 rounded-xl flex items-start gap-2 text-xs text-amber-950 animate-in fade-in">
-                    <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                    <div className="space-y-0.5">
-                      <span className="font-bold">Sapling Address Detected</span>
-                      <p className="text-[11px] text-amber-800 leading-snug">
-                        Please provide an Orchard Unified address (<code className="font-mono font-bold text-amber-950">u1...</code>) from Zashi or YWallet for maximum privacy.
-                      </p>
-                    </div>
-                  </div>
-                )}
-              </div>
-            ) : addressValidation && !addressValidation.isValid && shieldedUa.trim().length >= 10 ? (
-              <p className="text-[11px] text-rose-600 flex items-center gap-1 font-medium">
-                <AlertCircle className="w-3.5 h-3.5 text-rose-500 shrink-0" />
-                <span>{addressValidation.error || "Please enter a valid Zcash address starting with 'u' or 't'"}</span>
-              </p>
-            ) : (
-              <p className="text-[11px] text-brown-500">
-                Paste your wallet&apos;s shielded address (starts with u1...) for complete privacy.
-              </p>
-            )}
-          </div>
+          <PayoutAddressField
+            value={shieldedUa}
+            onChange={(val) => {
+              setShieldedUa(val);
+              setErrorNotice(null);
+            }}
+            onAutoFill={handleAutoFillWallet}
+            isAutoFilling={isAutoFilling}
+            isMobile={isMobile}
+            addressValidation={addressValidation}
+          />
 
           <div className="flex items-center gap-3 pt-2">
             <Button onClick={() => setStep(1)} variant="outline" className="w-1/3 font-bold">

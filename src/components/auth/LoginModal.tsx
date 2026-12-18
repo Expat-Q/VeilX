@@ -23,7 +23,7 @@ export function LoginModal({ isOpen, onClose, onSuccess }: LoginModalProps) {
 
 
   return (
-    <Modal isOpen={isOpen} onClose={onClose} maxWidth="sm">
+    <Modal isOpen={isOpen} onClose={onClose} maxWidth="sm" centerOnMobile>
       <div className="py-2 text-center space-y-6">
         {/* Brand Logo */}
         <div className="w-16 h-16 rounded-2xl bg-butter-50 border border-butter-300 flex items-center justify-center mx-auto shadow-elevated p-1.5">

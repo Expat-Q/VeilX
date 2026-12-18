@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useState } from "react";
 import Link from "next/link";
 import {
   Home,
@@ -9,9 +9,12 @@ import {
   Clock,
   LogOut,
   ShieldCheck,
+  Settings2,
 } from "lucide-react";
 import { ThemeToggle } from "@/components/ui/ThemeToggle";
 import { Avatar } from "@/components/ui/Avatar";
+import { ConnectWalletButton } from "@/components/wallet/ConnectWalletButton";
+import { ProfileSettingsModal } from "@/components/modals/ProfileSettingsModal";
 
 export type DashboardHub = "home" | "send" | "receive" | "activity";
 
@@ -40,6 +43,8 @@ export function DashboardSidebar({
   user,
   onLogout,
 }: DashboardSidebarProps) {
+  const [profileOpen, setProfileOpen] = useState(false);
+
   const handleNavClick = (hub: DashboardHub) => {
     onSelectHub(hub);
   };
@@ -89,10 +94,17 @@ export function DashboardSidebar({
         </nav>
       </div>
 
-      {/* Bottom Account Row (Compact) */}
-      <div className="pt-3 border-t border-[#2C1A1E]">
+      {/* Bottom Wallet & Account Row */}
+      <div className="pt-3 border-t border-[#2C1A1E] space-y-2.5">
+        <ConnectWalletButton fullWidth popoverPlacement="top-left" />
+
         <div className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-xl bg-[#1E1315] border border-[#2C1A1E]">
-          <div className="flex items-center gap-2.5 min-w-0">
+          <button
+            type="button"
+            onClick={() => setProfileOpen(true)}
+            className="flex items-center gap-2.5 min-w-0 text-left flex-1 hover:opacity-90 transition-opacity cursor-pointer"
+            title="Open Profile & Viewing Key Settings"
+          >
             <Avatar
               src={user?.profileImageUrl}
               name={user?.name || user?.username || "User"}
@@ -108,12 +120,13 @@ export function DashboardSidebar({
                   <span className="truncate">{user.znsName}</span>
                 </p>
               ) : (
-                <p className="text-[11px] text-[#967E85] truncate">
-                  Shielded
+                <p className="text-[11px] text-[#967E85] flex items-center gap-1 truncate">
+                  <Settings2 className="w-3 h-3 shrink-0" />
+                  <span>Profile &amp; Keys</span>
                 </p>
               )}
             </div>
-          </div>
+          </button>
 
           <button
             type="button"
@@ -137,7 +150,7 @@ export function DashboardSidebar({
       </aside>
 
       {/* Mobile Top Bar */}
-      <header className="lg:hidden sticky top-0 z-30 bg-[#140C0E] text-[#FAF6EE] border-b border-[#2C1A1E] px-4 py-2.5 flex items-center justify-between gap-2">
+      <header className="lg:hidden sticky top-0 z-30 bg-[#140C0E] text-[#FAF6EE] border-b border-[#2C1A1E] px-4 py-2.5 flex items-center justify-between gap-3">
         <Link href="/" className="flex items-center gap-2 shrink-0">
           <img
             src="/VeilX_logo.png"
@@ -146,32 +159,30 @@ export function DashboardSidebar({
           />
           <span className="text-base font-bold tracking-tight">VeilX</span>
         </Link>
-        <div className="flex items-center gap-2 min-w-0">
-          <ThemeToggle
-            compact
-            className="bg-[#24171A] text-[#DECFA8] border border-[#3D282D] shrink-0"
+
+        <button
+          type="button"
+          onClick={() => setProfileOpen(true)}
+          className="flex items-center gap-2 pl-1.5 pr-2.5 py-1 rounded-full bg-[#1E1315] hover:bg-[#24171A] border border-[#2C1A1E] min-w-0 transition-colors cursor-pointer"
+          title="Open Account, Wallet & Settings"
+        >
+          <Avatar
+            src={user?.profileImageUrl}
+            name={user?.name || user?.username || "User"}
+            size="sm"
           />
-          <div className="flex items-center gap-1.5 pl-1.5 pr-2 py-1 rounded-full bg-[#1E1315] border border-[#2C1A1E] min-w-0">
-            <Avatar
-              src={user?.profileImageUrl}
-              name={user?.name || user?.username || "User"}
-              size="sm"
-            />
-            <span className="text-xs font-medium text-[#FAF6EE] truncate max-w-[96px]">
-              @{user?.username || "creator"}
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={onLogout}
-            title="Sign Out"
-            aria-label="Sign Out"
-            className="p-2 rounded-xl bg-[#24171A] text-[#BFAFB4] hover:text-rose-300 border border-[#3D282D] cursor-pointer shrink-0"
-          >
-            <LogOut className="w-4 h-4" />
-          </button>
-        </div>
+          <span className="text-xs font-semibold text-[#FAF6EE] truncate max-w-[120px]">
+            @{user?.username || "creator"}
+          </span>
+        </button>
       </header>
+
+      <ProfileSettingsModal
+        isOpen={profileOpen}
+        onClose={() => setProfileOpen(false)}
+        user={user}
+        onLogout={onLogout}
+      />
     </>
   );
 }

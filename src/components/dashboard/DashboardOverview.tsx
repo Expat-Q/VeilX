@@ -21,7 +21,6 @@ import {
   Sparkles,
   Eye,
   EyeOff,
-  ArrowRight,
 } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { StatusBadge } from "@/components/ui/StatusBadge";
@@ -50,6 +49,8 @@ export interface DashboardOverviewProps {
   };
   activeHub?: DashboardHub;
   onSelectHub?: (hub: DashboardHub) => void;
+  activeReceiveTab?: "request" | "paylink";
+  onSelectReceiveTab?: (tab: "request" | "paylink") => void;
   onOpenTip: () => void;
   onOpenRequest: () => void;
   onOpenPayLink: () => void;
@@ -61,6 +62,8 @@ export function DashboardOverview({
   user,
   activeHub = "home",
   onSelectHub,
+  activeReceiveTab,
+  onSelectReceiveTab,
   onOpenTip,
   onOpenRequest,
   onOpenPayLink,
@@ -69,7 +72,12 @@ export function DashboardOverview({
 }: DashboardOverviewProps) {
   const [activeFilter, setActiveFilter] = useState<"all" | "received" | "sent">("all");
   const [privacyView, setPrivacyView] = useState<"owner" | "public">("owner");
-  const [receiveTab, setReceiveTab] = useState<"request" | "paylink">("request");
+  const [internalReceiveTab, setInternalReceiveTab] = useState<"request" | "paylink">("request");
+  const receiveTab = activeReceiveTab ?? internalReceiveTab;
+  const setReceiveTab = (tab: "request" | "paylink") => {
+    setInternalReceiveTab(tab);
+    onSelectReceiveTab?.(tab);
+  };
   const [copiedLink, setCopiedLink] = useState(false);
   const [copiedTxidMap, setCopiedTxidMap] = useState<Record<string, boolean>>({});
   const [copiedPayLinkMap, setCopiedPayLinkMap] = useState<Record<string, boolean>>({});
@@ -518,7 +526,7 @@ export function DashboardOverview({
       {/* HUB: SEND & TIP */}
       {activeHub === "send" && (
         <div className="space-y-4">
-          <div className="hidden lg:block max-w-xl">
+          <div className="max-w-xl">
             <TipModal
               isOpen
               inline
@@ -528,50 +536,34 @@ export function DashboardOverview({
               }}
             />
           </div>
-
-          <div className="lg:hidden p-6 bg-white border border-butter-300 rounded-2xl shadow-subtle space-y-4 text-left max-w-xl">
-            <div className="w-11 h-11 rounded-xl bg-brown-900 text-white flex items-center justify-center">
-              <Send className="w-5 h-5" />
-            </div>
-            <div className="space-y-1">
-              <h3 className="text-lg font-bold text-brown-950">Tip any 𝕏 Handle in ZEC</h3>
-              <p className="text-xs sm:text-sm text-brown-600 leading-relaxed">
-                Funds land in an isolated per-tip escrow and settle into the recipient&apos;s shielded wallet or bound <code className="font-mono">.zcash</code> name when claimed.
-              </p>
-            </div>
-            <Button onClick={onOpenTip} variant="primary" className="w-full h-11 text-sm font-semibold cursor-pointer">
-              <span>Start Shielded Tip</span>
-              <ArrowRight className="w-4 h-4 ml-2" />
-            </Button>
-          </div>
         </div>
       )}
 
       {/* HUB: GET PAID */}
       {activeHub === "receive" && (
         <div className="space-y-5">
-          {/* Desktop: Inline Switcher + Form */}
-          <div className="hidden lg:block space-y-5 max-w-xl">
-            <div className="inline-flex p-1 bg-white border border-butter-300 rounded-xl shadow-subtle">
+          {/* Inline Switcher + Form (Desktop & Mobile) */}
+          <div className="space-y-4 sm:space-y-5 max-w-xl">
+            <div className="grid grid-cols-2 sm:inline-flex p-1 bg-white border border-butter-300 rounded-xl shadow-subtle">
               <button
                 type="button"
                 onClick={() => setReceiveTab("request")}
-                className={`flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                className={`flex items-center justify-center gap-2 px-3 sm:px-4 py-2 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
                   receiveTab === "request" ? "bg-brown-900 text-white" : "text-brown-600 hover:text-brown-950"
                 }`}
               >
-                <Inbox className="w-3.5 h-3.5" />
-                <span>Payment Request</span>
+                <Inbox className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">Payment Request</span>
               </button>
               <button
                 type="button"
                 onClick={() => setReceiveTab("paylink")}
-                className={`flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                className={`flex items-center justify-center gap-2 px-3 sm:px-4 py-2 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
                   receiveTab === "paylink" ? "bg-brown-900 text-white" : "text-brown-600 hover:text-brown-950"
                 }`}
               >
-                <Link2 className="w-3.5 h-3.5" />
-                <span>PayLink Invoice</span>
+                <Link2 className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">PayLink Invoice</span>
               </button>
             </div>
 
@@ -580,45 +572,6 @@ export function DashboardOverview({
             ) : (
               <PayLinkModal isOpen inline onClose={() => {}} />
             )}
-          </div>
-
-          {/* Mobile: Popup Modal Launchers */}
-          <div className="grid grid-cols-1 gap-4 lg:hidden">
-            <div className="p-6 bg-white border border-butter-300 rounded-2xl shadow-subtle space-y-4 text-left flex flex-col justify-between">
-              <div className="space-y-3">
-                <div className="w-11 h-11 rounded-xl bg-butter-100 border border-butter-300 text-brown-900 flex items-center justify-center">
-                  <Inbox className="w-5 h-5" />
-                </div>
-                <div className="space-y-1">
-                  <h3 className="text-lg font-bold text-brown-950">Payment Request</h3>
-                  <p className="text-xs text-brown-600 leading-relaxed">
-                    Send a private 1-to-1 request to a specific 𝕏 handle. Only the designated recipient can view the escrow address and pay.
-                  </p>
-                </div>
-              </div>
-              <Button onClick={onOpenRequest} variant="primary" className="w-full h-11 text-sm font-semibold cursor-pointer">
-                <span>Create Payment Request</span>
-                <ArrowRight className="w-4 h-4 ml-2" />
-              </Button>
-            </div>
-
-            <div className="p-6 bg-white border border-butter-300 rounded-2xl shadow-subtle space-y-4 text-left flex flex-col justify-between">
-              <div className="space-y-3">
-                <div className="w-11 h-11 rounded-xl bg-butter-100 border border-butter-300 text-brown-900 flex items-center justify-center">
-                  <Link2 className="w-5 h-5" />
-                </div>
-                <div className="space-y-1">
-                  <h3 className="text-lg font-bold text-brown-950">PayLink Invoice</h3>
-                  <p className="text-xs text-brown-600 leading-relaxed">
-                    Generate a shareable checkout link &amp; ZIP-321 QR code anyone can pay, settling automatically to your bound <code className="font-mono">.zcash</code> address.
-                  </p>
-                </div>
-              </div>
-              <Button onClick={onOpenPayLink} variant="outline" className="w-full h-11 text-sm font-semibold cursor-pointer">
-                <span>Generate PayLink Invoice</span>
-                <ArrowRight className="w-4 h-4 ml-2" />
-              </Button>
-            </div>
           </div>
         </div>
       )}

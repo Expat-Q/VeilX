@@ -11,16 +11,16 @@ export function Footer() {
       href: "https://z.cash",
     },
     {
-      title: "NU5 / Halo 2 Orchard",
-      desc: "Latest Zcash network upgrade utilizing modern recursive Halo2 proving systems.",
+      title: "NU8 & Halo 2 PCZT",
+      desc: "Height-aware Zcash NU8 consensus (0x42E13092), client-side Halo 2 proving, and ZIP-316 Rev 2 addresses.",
       icon: Cpu,
-      href: "https://z.cash/upgrade/nu5/",
+      href: "https://zfnd.org/nu8-update",
     },
     {
-      title: "Zallet Engine",
-      desc: "Full-node Rust wallet daemon managing isolated ZIP-316 diversifiers per tip.",
+      title: "Zebra 8.0 & Noir SDK",
+      desc: "Zebra 8.0.0 Mainnet consensus paired with 1-click Noir Wallet desktop support and mobile ZIP-321 QR.",
       icon: Globe,
-      href: "https://github.com/zcash/zallet",
+      href: "https://github.com/ZcashFoundation/zebra",
     },
     {
       title: "𝕏 OAuth 2.0",
@@ -96,8 +96,8 @@ export function Footer() {
             <p className="font-bold text-brown-950 uppercase tracking-wider text-[11px]">Connect</p>
             <ul className="space-y-1.5 text-brown-500 font-medium">
               <li><a href="https://x.com" target="_blank" rel="noreferrer" className="hover:text-brown-950">VeilX on 𝕏</a></li>
-              <li><a href="https://z.cash" target="_blank" rel="noreferrer" className="hover:text-brown-950">Zcash Foundation</a></li>
-              <li><a href="https://github.com" target="_blank" rel="noreferrer" className="hover:text-brown-950">GitHub Source</a></li>
+              <li><a href="https://zfnd.org" target="_blank" rel="noreferrer" className="hover:text-brown-950">Zcash Foundation</a></li>
+              <li><a href="https://github.com/Expat-Q/VeilX" target="_blank" rel="noreferrer" className="hover:text-brown-950">GitHub Source</a></li>
             </ul>
           </div>
         </div>

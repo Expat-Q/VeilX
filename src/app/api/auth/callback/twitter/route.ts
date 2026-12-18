@@ -43,11 +43,18 @@ export async function GET(req: NextRequest) {
         sanitizedReferrer.toLowerCase() === twitterUser.username.toLowerCase();
       const validReferrer = sanitizedReferrer && !isSelfReferral ? sanitizedReferrer : undefined;
 
+      const highResAvatar = twitterUser.profile_image_url
+        ? String(twitterUser.profile_image_url).replace("_normal.", "_400x400.")
+        : undefined;
+
       user = await User.create({
         xUserId: twitterUser.id,
         xUsername: twitterUser.username,
         xDisplayName: twitterUser.name,
-        profileImageUrl: twitterUser.profile_image_url,
+        profileImageUrl: highResAvatar,
+        bio: twitterUser.description || undefined,
+        followersCount: twitterUser.public_metrics?.followers_count,
+        followingCount: twitterUser.public_metrics?.following_count,
         referredBy: validReferrer,
         referralCount: 0,
         referralRewardsZec: 0,
@@ -62,13 +69,24 @@ export async function GET(req: NextRequest) {
         );
       }
     } else {
+      const highResAvatar = twitterUser.profile_image_url
+        ? String(twitterUser.profile_image_url).replace("_normal.", "_400x400.")
+        : existingUser.profileImageUrl;
+
       user = await User.findOneAndUpdate(
         { xUserId: twitterUser.id },
         {
           $set: {
             xUsername: twitterUser.username,
             xDisplayName: twitterUser.name,
-            profileImageUrl: twitterUser.profile_image_url,
+            profileImageUrl: highResAvatar,
+            ...(twitterUser.description !== undefined ? { bio: twitterUser.description } : {}),
+            ...(typeof twitterUser.public_metrics?.followers_count === "number"
+              ? { followersCount: twitterUser.public_metrics.followers_count }
+              : {}),
+            ...(typeof twitterUser.public_metrics?.following_count === "number"
+              ? { followingCount: twitterUser.public_metrics.following_count }
+              : {}),
           },
         },
         { new: true }

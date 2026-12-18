@@ -3,14 +3,14 @@ import { Shield, Lock, Cpu, Globe, CheckCircle, Sparkles, Binary, Zap } from "lu
 
 export function EcosystemTicker() {
   const tickerItems = [
-    { label: "SECURED BY ZCASH", icon: Shield },
-    { label: "ZK-SNARKS PRIVACY", icon: Sparkles },
-    { label: "ZERO-KNOWLEDGE HALO2", icon: CheckCircle },
-    { label: "NU5 / HALO 2 ORCHARD", icon: Cpu },
-    { label: "X OAUTH 2.0 PKCE", icon: Lock },
-    { label: "SHIELDED ORCHARD & SAPLING", icon: Binary },
-    { label: "NOIR EXTENSION READY", icon: Globe },
-    { label: "ZIP-321 COMPATIBLE", icon: Zap },
+    { label: "ZCASH NU8 READY", icon: Cpu },
+    { label: "CLIENT-SIDE HALO 2 PCZT", icon: Sparkles },
+    { label: "ZCASH NAMES (.ZEC)", icon: CheckCircle },
+    { label: "NOIR WALLET SDK 2.1", icon: Globe },
+    { label: "𝕏 OAUTH 2.0 PKCE", icon: Lock },
+    { label: "OPT-IN VIEWING KEYS (UIVK)", icon: Shield },
+    { label: "ZIP-316 REV 2 (U1 / ZU1 / TU1)", icon: Binary },
+    { label: "ZIP-321 MOBILE QR", icon: Zap },
   ];
 
   // Duplicate list to create a seamless infinite loop
