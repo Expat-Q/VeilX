@@ -111,13 +111,13 @@ async function main() {
         (err: any) => err.message.includes("UNAUTHORIZED")
       );
 
-      // Creator retry must succeed
+      // Creator retry must succeed (F08: records forwardTxid in FORWARD_PENDING at 0-conf)
       const retryRes = await dbService.retryForwardPayLink(paylink.slug, "creator_hybrid_2");
-      assert.strictEqual(retryRes?.status, "PAID");
+      assert.strictEqual(retryRes?.status, "FORWARD_PENDING");
       assert.strictEqual(retryRes?.forwardTxid, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
 
       const after = await dbService.getPayLinkBySlug(paylink.slug);
-      assert.strictEqual(after?.status, "PAID");
+      assert.strictEqual(after?.status, "FORWARD_PENDING");
       assert.strictEqual(after?.forwardTxid, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
     } finally {
       zallet.sendShieldedPayout = origPayout;
@@ -168,13 +168,13 @@ async function main() {
         (err: any) => err.message.includes("UNAUTHORIZED")
       );
 
-      // Requester retries
+      // Requester retries (F08: records forwardTxid in FORWARD_PENDING at 0-conf)
       const retryRes = await dbService.retryForwardRequest(reqId, "requester_hybrid_3");
-      assert.strictEqual(retryRes?.status, "FULFILLED");
+      assert.strictEqual(retryRes?.status, "FORWARD_PENDING");
       assert.strictEqual(retryRes?.forwardTxid, "abcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdef");
 
       const after = await dbService.getRequestById(reqId);
-      assert.strictEqual(after?.status, "FULFILLED");
+      assert.strictEqual(after?.status, "FORWARD_PENDING");
       assert.strictEqual(after?.forwardTxid, "abcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdef");
     } finally {
       zallet.sendShieldedPayout = origPayout;
@@ -211,11 +211,25 @@ async function main() {
         isAsync: false,
       });
 
-      // Step 3: Run the robot worker
+      // Step 3: Run the robot worker (broadcasts at 0-conf -> FORWARD_PENDING)
       const sweepResults = await dbService.reconcilePendingForwards();
       const sweptLink = sweepResults.find((r: any) => r.slug === link.slug);
       assert(sweptLink, "Link must be processed by background reconciler");
-      assert.strictEqual(sweptLink.status, "PAID");
+      assert.strictEqual(sweptLink.status, "FORWARD_PENDING");
+
+      // Step 4: Once block confirms (>=1 conf), second reconciliation promotes to PAID (F08)
+      const origCall = zallet.call.bind(zallet);
+      (zallet as any).call = async (method: string) => {
+        if (method === "getrawtransaction") return { confirmations: 1 };
+        return null;
+      };
+      try {
+        const confirmResults = await dbService.reconcilePendingForwards();
+        const confirmedLink = confirmResults.find((r: any) => r.slug === link.slug);
+        assert.strictEqual(confirmedLink?.status, "PAID");
+      } finally {
+        (zallet as any).call = origCall;
+      }
 
       const finalLink = await dbService.getPayLinkBySlug(link.slug);
       assert.strictEqual(finalLink?.status, "PAID");

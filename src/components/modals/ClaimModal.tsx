@@ -358,17 +358,101 @@ export function ClaimModal({
               throw new Error(stData?.intent?.lastError || "Payout intent failed. Funds remain safe in escrow.");
             }
           }
-          // Still confirming in background — show safe handoff without claiming final confirmation prematurely
-          setProverPercent(95);
+          // M04: Never report terminal SUCCESS if confirmation has not been observed yet.
+          setProverPercent(90);
           setPayoutOpid(intentId);
-          setOutflowTxid((prev) => prev || "Broadcasted — Confirming on Zcash");
-          setClaimState("SUCCESS");
-          if (onClaimSuccess) onClaimSuccess(tip.id);
+          setProverMessage("Still confirming on Zcash. You can safely close this window — status updates automatically.");
+          setInlineNotice("Your payout is queued or awaiting on-chain confirmation. Check your dashboard shortly for the confirmed receipt.");
+          setClaimState("FINALIZING");
           return;
         }
       }
 
-      // 1. Direct Instant Escrow Disbursement (Sub-second settlement)
+      // 1. Primary Path for Unified Addresses: Client-Side Multi-Threaded Halo 2 PCZT Prover
+      // Runs on the user's browser Web Worker (8-thread Rayon SIMD) so proving takes ~4-12s
+      // and never blocks the Node.js server event loop.
+      const supportsClientProver =
+        addressValidation?.type === "unified" && typeof Worker !== "undefined";
+
+      if (supportsClientProver) {
+        setClaimState("PREPARING");
+        setProverStage("INIT");
+        setProverPercent(15);
+        setProverMessage("Preparing zero-knowledge escrow transaction...");
+
+        const prepRes = await fetch("/api/escrow/pczt-prepare", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            ...itemPayload,
+            destinationAddress: recipientAddress.trim(),
+          }),
+        });
+
+        const prepData = await prepRes.json().catch(() => ({}));
+        if ([401, 403, 409, 429].includes(prepRes.status)) {
+          throw new Error(prepData.error || "Unable to prepare claim right now. Please try again.");
+        }
+
+        if (prepRes.ok && prepData.success && prepData.pcztParams) {
+          let provedBundle: any = null;
+          try {
+            setClaimState("PROVING");
+            setProverStage("PROVING");
+            setProverPercent(25);
+            setProverMessage("Generating Halo 2 zero-knowledge proof on your device...");
+
+            const proverOutput = await proveShieldingInWorker(
+              prepData.pcztParams,
+              (progress: ProverWorkerProgressOutput) => {
+                setProverStage(progress.stage);
+                setProverPercent(progress.percent);
+                setProverMessage(progress.message);
+              }
+            );
+            provedBundle = proverOutput.orchardActionBundle;
+          } catch (workerErr) {
+            console.warn("[ClaimModal] Client-side PCZT worker failed, falling back to server prover:", workerErr);
+            provedBundle = null;
+          }
+
+          if (provedBundle) {
+            setClaimState("FINALIZING");
+            setProverStage("FINALIZING");
+            setProverPercent(95);
+            setProverMessage("Signing and broadcasting shielded transaction to Zcash...");
+
+            const finalizeRes = await fetch("/api/escrow/pczt-finalize", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                ...itemPayload,
+                destinationAddress: recipientAddress.trim(),
+                proofBundle: provedBundle,
+                provedResult: provedBundle,
+                pcztParams: prepData.pcztParams,
+                expiryHeight: prepData.pcztParams.expiryHeight,
+                consensusBranchId: prepData.pcztParams.consensusBranchId,
+              }),
+            });
+
+            const finalizeData = await finalizeRes.json().catch(() => ({}));
+            if (finalizeRes.ok && finalizeData.success) {
+              setProverPercent(100);
+              setOutflowTxid(finalizeData.txid || finalizeData.claimTxid || finalizeData.forwardTxid || "Broadcasted");
+              setClaimState("SUCCESS");
+              if (onClaimSuccess) onClaimSuccess(tip.id);
+              return;
+            }
+            if ([400, 401, 403, 409, 429].includes(finalizeRes.status)) {
+              throw new Error(finalizeData.error || "Failed to finalize shielded transaction.");
+            }
+            console.warn("[ClaimModal] PCZT finalize returned non-200, falling back to server path:", finalizeData?.error);
+          }
+        }
+      }
+
+      // 2. Fallback / Transparent Path: Direct Server-Side Escrow Disbursement
       setClaimState("PREPARING");
       setProverPercent(35);
       setProverMessage("Signing and broadcasting escrow payout transaction...");
@@ -414,81 +498,6 @@ export function ClaimModal({
         return;
       }
 
-      // 2. Shielded PCZT Client Prover Fallback (if direct settlement requires client-side proof)
-      if (addressValidation?.type === "unified") {
-        setProverPercent(15);
-        setProverMessage("Preparing zero-knowledge escrow transaction...");
-
-        const prepRes = await fetch("/api/escrow/pczt-prepare", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            ...itemPayload,
-            destinationAddress: recipientAddress.trim(),
-          }),
-        });
-
-        const prepData = await prepRes.json().catch(() => ({}));
-        if (prepRes.ok && prepData.success) {
-          setClaimState("PROVING");
-          setProverStage("PROVING");
-          setProverPercent(25);
-          setProverMessage("Generating zero-knowledge proof...");
-
-          let provedBundle: any = null;
-          try {
-            const proverOutput = await proveShieldingInWorker(
-              prepData.pcztParams,
-              (progress: ProverWorkerProgressOutput) => {
-                setProverStage(progress.stage);
-                setProverPercent(progress.percent);
-                setProverMessage(progress.message);
-              }
-            );
-            provedBundle = proverOutput.orchardActionBundle;
-          } catch (workerErr) {
-            console.warn("[ClaimModal] Worker proveShielding fallback:", workerErr);
-            const { result } = await proveEscrowPcztInWorker(
-              prepData.pcztParams,
-              (progress: any) => {
-                setProverStage(progress.stage);
-                setProverPercent(progress.percent);
-                setProverMessage(progress.message);
-              }
-            );
-            provedBundle = result;
-          }
-
-          setClaimState("FINALIZING");
-          setProverStage("FINALIZING");
-          setProverPercent(95);
-          setProverMessage("Submitting shielded transaction to Zcash consensus nodes...");
-
-          const finalizeRes = await fetch("/api/escrow/pczt-finalize", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              ...itemPayload,
-              destinationAddress: recipientAddress.trim(),
-              proofBundle: provedBundle,
-              provedResult: provedBundle,
-              pcztParams: prepData.pcztParams,
-              expiryHeight: prepData.expiryHeight,
-              consensusBranchId: prepData.consensusBranchId,
-            }),
-          });
-
-          const finalizeData = await finalizeRes.json().catch(() => ({}));
-          if (finalizeRes.ok && finalizeData.success) {
-            setOutflowTxid(finalizeData.txid || finalizeData.claimTxid || "Broadcasted");
-            setClaimState("SUCCESS");
-            if (onClaimSuccess) onClaimSuccess(tip.id);
-            return;
-          }
-        }
-      }
-
-      // If both fast path and PCZT failed, handle error
       throw new Error(data.error || "Failed to process tip claim. Please check your recipient address and retry.");
     } catch (err: any) {
       console.warn("[ClaimModal] Claim error:", err);
@@ -548,17 +557,17 @@ export function ClaimModal({
       default:
         return {
           title: totalInQueue && totalInQueue > 1
-            ? `Claim Pending Tip (${(queueIndex || 0) + 1} of ${totalInQueue})`
+            ? `Claim Tip (${(queueIndex || 0) + 1} of ${totalInQueue})`
             : tip.title
             ? `Disburse: ${tip.title}`
             : tip.type === "paylink"
-            ? "Disburse PayLink Invoice"
+            ? "Disburse PayLink"
             : tip.type === "request"
-            ? "Disburse Payment Request"
-            : "Claim Your Shielded Tip",
+            ? "Disburse Request"
+            : "Claim Tip",
           subtitle: totalInQueue && totalInQueue > 1
-            ? `Disbursing tip ${(queueIndex || 0) + 1} of ${totalInQueue} directly into your private shielded balance.`
-            : "Withdraw funds directly to your shielded Orchard or transparent Zcash address.",
+            ? `Sending tip ${(queueIndex || 0) + 1} of ${totalInQueue} to your Zcash wallet.`
+            : "Send funds directly to your Zcash wallet.",
         };
     }
   };
@@ -577,65 +586,47 @@ export function ClaimModal({
         {/* STATE 1: IDLE (Address Input & Summary)                       */}
         {/* ============================================================== */}
         {claimState === "IDLE" && (
-          <div className="space-y-4">
-            {/* Tip Summary & Net Fee Card */}
-            <div className="p-4 bg-butter-50 border border-butter-200 rounded-2xl space-y-3 shadow-subtle">
-              <div className="flex items-center justify-between">
-                <div>
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-brown-400">
-                    Claimable Amount
-                  </span>
-                  <p className="text-2xl font-mono font-extrabold text-brown-950">
-                    {activeTotalZec} <span className="text-base font-bold text-brown-700">ZEC</span>
-                  </p>
-                  <p className="text-xs text-brown-500 font-mono">
-                    ≈ {formatZecToUsd(activeTotalZec)} USD
-                  </p>
-                </div>
-                <div className="text-right">
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-brown-400">
-                    Sender / Source
-                  </span>
-                  <p className="text-xs font-bold text-brown-900">
-                    {tip.isAnonymous
-                      ? "🛡️ Anonymous"
-                      : tip.senderHandle
-                      ? `@${tip.senderHandle}`
-                      : tip.slug
-                      ? `PayLink Invoice`
-                      : tip.type === "request"
-                      ? `Payment Request`
-                      : "Supporter"}
-                  </p>
-                </div>
-              </div>
-
-              <div className="pt-2 border-t border-butter-200/80 flex items-center justify-between text-xs">
-                <span className="text-brown-600 font-medium">Network Miner Fee:</span>
-                <span className="font-mono text-brown-600 font-semibold">
-                  -{MINING_FEE_ZEC} ZEC
+          <div className="space-y-5">
+            {/* Compact Net Payout Summary */}
+            <div className="p-4 sm:p-5 bg-butter-50 border border-butter-200 rounded-2xl space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-brown-500">
+                  You receive
+                </span>
+                <span className="text-[11px] font-semibold text-brown-700 bg-white border border-butter-200 px-2.5 py-0.5 rounded-full">
+                  {tip.isAnonymous
+                    ? "Anonymous Tip"
+                    : tip.senderHandle
+                    ? `From @${tip.senderHandle}`
+                    : tip.slug
+                    ? "PayLink"
+                    : tip.type === "request"
+                    ? "Payment Request"
+                    : "Tip"}
                 </span>
               </div>
 
-              <div className="flex items-center justify-between text-xs pt-1 border-t border-butter-200/80">
-                <span className="text-brown-900 font-bold">Net Payout to Wallet:</span>
-                <span className="font-mono text-emerald-850 font-extrabold text-sm">
-                  {netReceiveZec} ZEC{" "}
-                  <span className="text-xs font-normal text-brown-500 font-sans">
-                    ({formatZecToUsd(netReceiveZec)})
-                  </span>
+              <div className="flex items-baseline flex-wrap gap-x-2 gap-y-0.5">
+                <p className="text-3xl font-mono font-extrabold text-brown-950 tracking-tight">
+                  {netReceiveZec}{" "}
+                  <span className="text-base font-bold text-brown-600">ZEC</span>
+                </p>
+                <span className="text-sm text-brown-500 font-medium">
+                  ≈ {formatZecToUsd(netReceiveZec)}
                 </span>
+              </div>
+
+              <div className="pt-2.5 border-t border-butter-200/80 flex items-center justify-between text-xs text-brown-500">
+                <span>
+                  {activeTotalZec} ZEC − {MINING_FEE_ZEC} ZEC network fee
+                </span>
+                {tip.memo && (
+                  <span className="italic text-brown-600 truncate max-w-[160px]" title={tip.memo}>
+                    &ldquo;{tip.memo}&rdquo;
+                  </span>
+                )}
               </div>
             </div>
-
-            {tip.memo && (
-              <div className="p-3 bg-white border border-butter-200 rounded-xl">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-brown-400">
-                  Memo
-                </span>
-                <p className="text-xs text-brown-800 italic mt-0.5">&ldquo;{tip.memo}&rdquo;</p>
-              </div>
-            )}
 
             {/* Inline validation alert */}
             {inlineNotice && (
@@ -645,41 +636,42 @@ export function ClaimModal({
               </div>
             )}
 
-            {/* Address Field */}
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between">
+            {/* Destination Address */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
                 <label className="text-xs font-semibold text-brown-900">
-                  Payout Address (t1... or u1...)
+                  Destination address
                 </label>
                 {isLockedAddress && !isEditingAddress ? (
-                  <div className="flex items-center gap-2">
-                    <span className="text-[11px] font-semibold text-emerald-800 bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-200">
-                      🔒 Preset Payout Address
+                  tip.type === "paylink" || tip.type === "request" ? (
+                    <span className="text-[11px] font-medium text-emerald-700">
+                      Registered wallet
                     </span>
+                  ) : (
                     <button
                       type="button"
                       onClick={() => setIsEditingAddress(true)}
-                      className="text-[11px] font-bold text-brown-700 hover:text-brown-950 underline transition-colors"
+                      className="text-xs font-semibold text-brown-600 hover:text-brown-950 underline transition-colors cursor-pointer"
                     >
                       Change
                     </button>
-                  </div>
+                  )
                 ) : (
                   <button
                     type="button"
                     onClick={handleAutoFillWallet}
                     disabled={isAutoFilling}
-                    className="text-xs font-bold text-brown-800 hover:text-brown-950 flex items-center gap-1.5 transition-colors cursor-pointer"
+                    className="text-xs font-semibold text-brown-700 hover:text-brown-950 flex items-center gap-1 transition-colors cursor-pointer"
                   >
                     {isMobile ? (
                       <>
                         <Clipboard className="w-3.5 h-3.5" />
-                        <span>Paste from Clipboard</span>
+                        <span>Paste</span>
                       </>
                     ) : (
                       <>
                         <Wallet className="w-3.5 h-3.5" />
-                        <span>{isAutoFilling ? "Detecting..." : "Autofill Wallet"}</span>
+                        <span>{isAutoFilling ? "Detecting..." : "Use Connected Wallet"}</span>
                       </>
                     )}
                   </button>
@@ -687,15 +679,17 @@ export function ClaimModal({
               </div>
 
               {isLockedAddress && !isEditingAddress ? (
-                <>
-                  <div className="p-2.5 bg-butter-50/60 border border-butter-300 rounded-xl font-mono text-xs text-brown-900 break-all select-all">
-                    {recipientAddress}
-                  </div>
-                  <p className="text-[11px] text-brown-600 flex items-center gap-1 mt-1">
-                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 flex-shrink-0" />
-                    <span>Payout will be sent to the merchant&apos;s registered payout address. Click &ldquo;Change&rdquo; above to send to a different address.</span>
-                  </p>
-                </>
+                <div className="px-3.5 py-3 bg-butter-50/70 border border-butter-300 rounded-xl flex items-center justify-between gap-2">
+                  <span className="font-mono text-xs text-brown-900 truncate" title={recipientAddress}>
+                    {truncateAddress(recipientAddress, 14, 10)}
+                  </span>
+                  {addressValidation?.type === "unified" && (
+                    <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full shrink-0">
+                      <ShieldCheck className="w-3 h-3" />
+                      <span>Shielded</span>
+                    </span>
+                  )}
+                </div>
               ) : (
                 <Input
                   value={recipientAddress}
@@ -703,8 +697,8 @@ export function ClaimModal({
                     setRecipientAddress(e.target.value);
                     setInlineNotice(null);
                   }}
-                  placeholder="t1... or u1... (Personal address from Zashi, YWallet, or ZecWallet)"
-                  className={`font-mono text-xs ${
+                  placeholder="Paste Zcash address (u1... or t1...)"
+                  className={`font-mono text-xs h-11 ${
                     addressValidation
                       ? addressValidation.isValid
                         ? "border-emerald-400 focus:ring-emerald-400"
@@ -714,55 +708,34 @@ export function ClaimModal({
                 />
               )}
 
-              {/* Dynamic Address Badges */}
+              {/* Concise 1-line address status */}
               {addressValidation?.isNetworkMismatch ? (
                 <NetworkMismatchAlert isNetworkMismatch={true} />
               ) : addressValidation?.isValid ? (
-                <div className="space-y-2 pt-1">
-                  {addressValidation.type === "unified" ? (
-                    <div className="p-2.5 bg-emerald-50 border border-emerald-200 rounded-xl flex items-start gap-2 text-xs text-emerald-950 animate-in fade-in">
-                      <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-                      <div className="space-y-0.5">
-                        <span className="font-bold">
-                          🛡️ 100% Shielded Outflow (Maximum Privacy)
-                        </span>
-                        <p className="text-[11px] text-emerald-800 leading-snug">
-                          Funds disburse directly into your personal Orchard pool with zero on-chain traceability.
-                        </p>
-                      </div>
-                    </div>
-                  ) : addressValidation.type === "p2pkh" || addressValidation.type === "p2sh" ? (
-                    <div className="p-2.5 bg-amber-50 border border-amber-300 rounded-xl flex items-start gap-2 text-xs text-amber-950 animate-in fade-in">
-                      <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                      <div className="space-y-0.5">
-                        <span className="font-bold">
-                          ⚠️ Public Exposure Warning (Transparent Outflow)
-                        </span>
-                        <p className="text-[11px] text-amber-900 leading-snug">
-                          Withdrawing to a transparent address exposes your payout amount and destination address on public block explorers. For complete privacy, we strongly recommend using your wallet&apos;s shielded Orchard address (<code className="font-mono font-bold">u1...</code>).
-                        </p>
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="p-2.5 bg-amber-50 border border-amber-300 rounded-xl flex items-start gap-2 text-xs text-amber-950 animate-in fade-in">
-                      <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                      <div className="space-y-0.5">
-                        <span className="font-bold">Sapling Address Detected</span>
-                        <p className="text-[11px] text-amber-800 leading-snug">
-                          Please provide an Orchard Unified address (<code className="font-mono font-bold text-amber-950">u1...</code>) from Zashi or YWallet for secure private withdrawal.
-                        </p>
-                      </div>
-                    </div>
-                  )}
-                </div>
+                addressValidation.type === "unified" ? (
+                  <p className="text-xs text-emerald-700 flex items-center gap-1.5">
+                    <ShieldCheck className="w-3.5 h-3.5 shrink-0 text-emerald-600" />
+                    <span>Private shielded transfer — zero on-chain traceability.</span>
+                  </p>
+                ) : addressValidation.type === "p2pkh" || addressValidation.type === "p2sh" ? (
+                  <p className="text-xs text-amber-800 flex items-center gap-1.5">
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0 text-amber-600" />
+                    <span>Transparent address — amount &amp; destination will be public on-chain.</span>
+                  </p>
+                ) : (
+                  <p className="text-xs text-amber-800 flex items-center gap-1.5">
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0 text-amber-600" />
+                    <span>Legacy Sapling address not supported. Use a Unified Address (u1...).</span>
+                  </p>
+                )
               ) : addressValidation && !addressValidation.isValid && recipientAddress.trim().length >= 10 ? (
-                <p className="text-[11px] text-rose-600 flex items-center gap-1 font-medium pt-1">
+                <p className="text-xs text-rose-600 flex items-center gap-1.5 font-medium">
                   <AlertCircle className="w-3.5 h-3.5 text-rose-500 shrink-0" />
-                  <span>{addressValidation.error || "Please enter a valid Zcash address starting with 'u1' or 't1'"}</span>
+                  <span>{addressValidation.error || "Enter a valid Zcash address (u1... or t1...)"}</span>
                 </p>
               ) : (
-                <p className="text-[11px] text-brown-500 pt-1">
-                  Paste your wallet&apos;s shielded address (starts with u1...) for zero-knowledge private settlement.
+                <p className="text-xs text-brown-500">
+                  Use a Unified Address (u1...) for private shielded delivery.
                 </p>
               )}
             </div>
@@ -782,9 +755,11 @@ export function ClaimModal({
                 )
               }
               variant="primary"
-              className="w-full h-11 text-sm font-semibold gap-2 mt-2 shadow-subtle cursor-pointer"
+              className="w-full h-11 text-sm font-semibold gap-2 shadow-subtle cursor-pointer"
             >
-              <span>Disburse {netReceiveZec} ZEC to Wallet</span>
+              <span>
+                {tip.type === "paylink" || tip.type === "request" ? "Disburse" : "Claim"} {netReceiveZec} ZEC
+              </span>
               <ArrowRight className="w-4 h-4" />
             </Button>
           </div>
@@ -956,9 +931,9 @@ export function ClaimModal({
                   <CheckCircle2 className="w-7 h-7" />
                 </div>
                 <div>
-                  <h4 className="text-base font-bold text-emerald-950">Transfer Complete!</h4>
+                  <h4 className="text-base font-bold text-emerald-950">Payout Broadcasted!</h4>
                   <p className="text-xs text-emerald-700 mt-0.5">
-                    Funds have been successfully dispatched to your wallet.
+                    Your shielded transaction is live on Zcash and confirming (~25s). Status updates automatically once confirmed.
                   </p>
                 </div>
 

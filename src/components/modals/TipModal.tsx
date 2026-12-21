@@ -340,38 +340,15 @@ export function TipModal({ isOpen, onClose, onSuccess, inline = false }: TipModa
       setCreatedTipId(tipId);
       setGeneratedEscrowAddress(escrowAddress);
 
-      // 2. If cross-chain, request solver swap order and trigger wallet payment
+      // 2. Legacy SideShift cross-chain swaps retired (migrating to NEAR Confidential Intents)
       if (payMethod === "cross_chain") {
-        const swapRes = await fetch("/api/swaps/quote", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            fromTokenId: selectedTokenId,
-            zecAmount: parseFloat(effectiveZec),
-            targetZecAddress: escrowAddress,
-            tipId: tipId,
-            zecPriceUsd: zecPriceUsd,
-          }),
-        });
-        const swapData = await swapRes.json();
-        if (swapRes.ok && swapData.success && swapData.order) {
-          setSwapOrder(swapData.order);
-          setStep(4);
-          setSwapStep("READY");
-          setIsSearching(false);
-
-          // If user already connected wallet, immediately trigger transaction!
-          if (walletAddress) {
-            handleTriggerWalletPayment(swapData.order);
-          }
-        } else {
-          setErrorNotice(swapData.error || "Failed to create cross-chain swap quote.");
-          setIsSearching(false);
-        }
-      } else {
-        setStep(4);
+        setErrorNotice("Cross-chain tipping is migrating to NEAR Confidential Intents. Please send with ZEC.");
         setIsSearching(false);
+        return;
       }
+
+      setStep(4);
+      setIsSearching(false);
     } catch (e: any) {
       setErrorNotice(e.message || "Network error. Failed to reach tip service.");
       setIsSearching(false);
@@ -500,128 +477,14 @@ export function TipModal({ isOpen, onClose, onSuccess, inline = false }: TipModa
     return () => clearInterval(interval);
   }, [step, payMethod, createdTipId, onSuccess]);
 
-  // Query live status of swap order without forcing settlement
+  // Legacy SideShift cross-chain swap handlers retired (migrating to NEAR Confidential Intents)
   const handleRefreshSwapStatus = async () => {
-    if (!swapOrder) return;
-    setIsFundingTip(true);
-    setErrorNotice(null);
-
-    try {
-      const res = await fetch(`/api/swaps/${swapOrder.orderId}`);
-      const data = await res.json();
-      if (res.ok && data.success && data.order) {
-        if (data.order.status === "SETTLED") {
-          setSwapStep("SETTLED");
-          setConfirmedTxid(data.order.settlementZecTxid);
-          if (onSuccess && data.tip) onSuccess(data.tip);
-          setTimeout(() => {
-            setStep(5);
-          }, 600);
-        } else if (data.order.status === "PENDING") {
-          if (!walletTxHash) {
-            setSwapStep("REVERTED");
-            setErrorNotice("No completed wallet transaction detected. Please confirm the transaction in your EVM wallet.");
-          } else {
-            setSwapStep("CONVERTING");
-          }
-        } else if (data.order.status === "REVERTED") {
-          setSwapStep("REVERTED");
-          setErrorNotice("The cross-chain swap was cancelled or reverted.");
-        }
-      } else {
-        setErrorNotice(data.error || "Could not fetch swap order status.");
-      }
-    } catch (err: any) {
-      setErrorNotice(err.message || "Failed to check swap status.");
-    } finally {
-      setIsFundingTip(false);
-    }
+    setErrorNotice("Legacy SideShift swaps have been retired. Cross-chain payments are migrating to NEAR Confidential Intents.");
   };
 
-  // Cross-chain solver settlement with verified wallet tx hash
-  const handleSettleCrossChain = async (customTxid?: string) => {
-    if (!swapOrder) return;
-    const txToSubmit = customTxid || walletTxHash;
-    if (!txToSubmit) {
-      setErrorNotice("Cannot settle: No valid wallet transaction hash detected.");
-      setSwapStep("REVERTED");
-      return;
-    }
-    setIsFundingTip(true);
-    setErrorNotice(null);
-    setSwapStep("CONVERTING");
-
-    try {
-      const isEvm = txToSubmit.startsWith("0x");
-      const res = await fetch(`/api/swaps/${swapOrder.orderId}/settle`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          evmTxHash: isEvm ? txToSubmit : undefined,
-          zecTxid: !isEvm ? txToSubmit : undefined,
-        }),
-      });
-
-      const data = await res.json();
-      if (res.ok && data.success) {
-        if (data.pending) {
-          // EVM deposit registered. Poll /api/swaps/[id]/status until solver broadcasts on Zcash
-          setSwapStep("CONVERTING");
-          if (crossChainPollIntervalRef.current) {
-            clearInterval(crossChainPollIntervalRef.current);
-          }
-          let pollCount = 0;
-          const maxPolls = 36; // 36 * 5s = 180s (3 minutes)
-          crossChainPollIntervalRef.current = setInterval(async () => {
-            pollCount++;
-            try {
-              const statusRes = await fetch(`/api/swaps/${swapOrder.orderId}/status`);
-              if (statusRes.ok) {
-                const statusData = await statusRes.json();
-                if (statusData.settled && statusData.order?.settlementZecTxid) {
-                  if (crossChainPollIntervalRef.current) {
-                    clearInterval(crossChainPollIntervalRef.current);
-                    crossChainPollIntervalRef.current = null;
-                  }
-                  setSwapStep("SETTLED");
-                  setConfirmedTxid(statusData.order.settlementZecTxid);
-                  if (onSuccess && statusData.tip) onSuccess(statusData.tip);
-                  setTimeout(() => {
-                    setStep(5);
-                  }, 600);
-                }
-              }
-            } catch {
-              // ignore transient network poll errors
-            }
-            if (pollCount >= maxPolls) {
-              if (crossChainPollIntervalRef.current) {
-                clearInterval(crossChainPollIntervalRef.current);
-                crossChainPollIntervalRef.current = null;
-              }
-              setErrorNotice("Solver conversion is still finalizing on Zcash. Your deposit is confirmed and your tip will be credited automatically once Zcash blocks confirm.");
-            }
-          }, 5000);
-          return;
-        }
-
-        setSwapStep("SETTLED");
-        const finalTxid = data.order.settlementZecTxid;
-        setConfirmedTxid(finalTxid);
-        if (onSuccess && data.tip) onSuccess(data.tip);
-        setTimeout(() => {
-          setStep(5);
-        }, 600);
-      } else {
-        setSwapStep("REVERTED");
-        setErrorNotice(data.error || "Failed to settle cross-chain swap.");
-      }
-    } catch (err: any) {
-      setSwapStep("REVERTED");
-      setErrorNotice(err.message || "Failed to settle cross-chain payment.");
-    } finally {
-      setIsFundingTip(false);
-    }
+  const handleSettleCrossChain = async (_customTxid?: string) => {
+    setErrorNotice("Legacy SideShift swaps have been retired. Cross-chain payments are migrating to NEAR Confidential Intents.");
+    setSwapStep("REVERTED");
   };
 
   const handleReset = () => {

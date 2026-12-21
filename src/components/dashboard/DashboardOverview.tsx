@@ -215,7 +215,12 @@ export function DashboardOverview({
                 minute: "2-digit",
               }) : "Recent";
 
-              const txid = t.claimTxid || t.fundingTxid || undefined;
+              // Perspective-aware TxID:
+              // - Recipient only sees a Tx hash once a real payout (`claimTxid`) has been broadcast.
+              //   Showing the sender's escrow deposit txid before claim is confusing.
+              // - Sender sees their deposit txid (`fundingTxid`).
+              const txid = isUserRecipient ? (t.claimTxid || undefined) : (t.fundingTxid || undefined);
+              const txidLabel = isUserRecipient ? "Payout Tx" : "Deposit Tx";
               const numericAmount = typeof t.amountZec === "number" ? t.amountZec : parseFloat(t.amountZec) || 0;
 
               newActivity.push({
@@ -228,6 +233,7 @@ export function DashboardOverview({
                 memo: t.memo,
                 status: t.status,
                 txid,
+                txidLabel,
                 paidTxid: t.fundingTxid,
                 forwardTxid: t.claimTxid,
                 depositTxid: t.fundingTxid,
@@ -263,8 +269,9 @@ export function DashboardOverview({
 
             // Perspective-aware TxID:
             // - Payer (isIncoming): shows r.paidTxid (deposit into escrow)
-            // - Requester (!isIncoming): shows r.forwardTxid (outflow payout to user's wallet), falling back to r.paidTxid
-            const txid = isIncoming ? (depositTxid || outflowTxid) : (outflowTxid || depositTxid);
+            // - Requester (!isIncoming): shows r.forwardTxid (outflow payout to user's wallet) once disbursed
+            const txid = isIncoming ? depositTxid : outflowTxid;
+            const txidLabel = isIncoming ? "Deposit Tx" : "Payout Tx";
             const numericAmount = typeof r.amountZec === "number" ? r.amountZec : parseFloat(r.amountZec) || 0;
 
             newActivity.push({
@@ -280,6 +287,7 @@ export function DashboardOverview({
               cancelledByRole: r.cancelledByRole,
               cancelledByUsername: r.cancelledByUsername,
               txid,
+              txidLabel,
               paidTxid: depositTxid,
               forwardTxid: outflowTxid,
               depositTxid,
@@ -310,7 +318,8 @@ export function DashboardOverview({
             const payoutError = p.payoutError || undefined;
 
             // PayLink creator receives the forward payout:
-            const txid = outflowTxid || depositTxid || undefined;
+            const txid = outflowTxid || undefined;
+            const txidLabel = "Payout Tx";
             const numericAmount = typeof p.amountZec === "number" ? p.amountZec : parseFloat(p.amountZec) || 0;
 
             newActivity.push({
@@ -322,6 +331,7 @@ export function DashboardOverview({
               recipientShieldedUa: p.recipientShieldedUa,
               status: p.status || "UNPAID",
               txid,
+              txidLabel,
               paidTxid: depositTxid,
               forwardTxid: outflowTxid,
               depositTxid,
@@ -389,6 +399,19 @@ export function DashboardOverview({
         a.status === "PENDING_VERIFICATION" ||
         a.status === "FUNDING_DETECTED")
   );
+
+  const inFlightIncomingTotal = activity
+    .filter(
+      (a) =>
+        a.type === "received" &&
+        (a.status === "BROADCASTED" || a.status === "CONFIRMING" || a.status === "CLAIMING")
+    )
+    .reduce(
+      (acc, curr) => acc + (typeof curr.amountZec === "number" ? curr.amountZec : parseFloat(curr.amountZec) || 0),
+      0
+    );
+  const safeInFlightTotal =
+    typeof inFlightIncomingTotal === "number" && !isNaN(inFlightIncomingTotal) ? inFlightIncomingTotal : 0;
 
   const pendingIncomingTotal = allClaimable.reduce(
     (acc, curr) => acc + (typeof curr.amountZec === "number" ? curr.amountZec : parseFloat(curr.amountZec) || 0),
@@ -580,37 +603,39 @@ export function DashboardOverview({
       {activeHub === "home" && (
         <>
           <div
-            className="p-6 sm:p-8 min-h-[224px] sm:min-h-[252px] bg-[#140E10] text-[#FAF6EE] border border-[#2C1E22] rounded-2xl shadow-elevated flex flex-col justify-between gap-6 text-left"
+            className="p-5 sm:p-8 min-h-[224px] sm:min-h-[252px] bg-[#140E10] text-[#FAF6EE] border border-[#2C1E22] rounded-2xl shadow-elevated flex flex-col justify-between gap-5 sm:gap-6 text-left"
             style={{
               backgroundImage:
                 "radial-gradient(circle at 88% 22%, rgba(222, 207, 168, 0.16), transparent 52%)",
             }}
           >
-            <div className="flex items-center justify-between gap-3 flex-wrap">
-              <div className="inline-flex p-1 rounded-lg bg-[#241A1D] border border-[#36262B]">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <div className="grid grid-cols-2 w-full sm:w-auto sm:inline-flex p-1 rounded-lg bg-[#241A1D] border border-[#36262B]">
                 <button
                   type="button"
                   onClick={() => setPrivacyView("owner")}
-                  className={`flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-semibold transition-all cursor-pointer ${
+                  className={`flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-1 rounded-md text-xs font-semibold whitespace-nowrap transition-all cursor-pointer ${
                     privacyView === "owner"
                       ? "bg-[#FAF6EE] text-[#140C0E]"
                       : "text-[#BFAFB4] hover:text-[#FAF6EE]"
                   }`}
                 >
-                  <Eye className="w-3.5 h-3.5" />
-                  <span>What you see</span>
+                  <Eye className="w-3.5 h-3.5 shrink-0" />
+                  <span className="sm:hidden">What you see</span>
+                  <span className="hidden sm:inline">What you see</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setPrivacyView("public")}
-                  className={`flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-semibold transition-all cursor-pointer ${
+                  className={`flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-1 rounded-md text-xs font-semibold whitespace-nowrap transition-all cursor-pointer ${
                     privacyView === "public"
                       ? "bg-[#FAF6EE] text-[#140C0E]"
                       : "text-[#BFAFB4] hover:text-[#FAF6EE]"
                   }`}
                 >
-                  <EyeOff className="w-3.5 h-3.5" />
-                  <span>What the public sees</span>
+                  <EyeOff className="w-3.5 h-3.5 shrink-0" />
+                  <span className="sm:hidden">Public view</span>
+                  <span className="hidden sm:inline">What the public sees</span>
                 </button>
               </div>
 
@@ -618,52 +643,72 @@ export function DashboardOverview({
                 <button
                   type="button"
                   onClick={handleTriggerClaim}
-                  className="px-4 py-1.5 bg-[#DECFA8] hover:bg-[#EDE3CC] text-[#140C0E] font-semibold text-xs rounded-lg transition-all flex items-center gap-1.5 cursor-pointer shadow-sm"
+                  className="w-full sm:w-auto justify-center px-4 py-2.5 sm:py-1.5 bg-[#DECFA8] hover:bg-[#EDE3CC] text-[#140C0E] font-semibold text-xs rounded-lg transition-all flex items-center gap-1.5 cursor-pointer shadow-sm"
                 >
-                  <Shield className="w-3.5 h-3.5" />
+                  <Shield className="w-3.5 h-3.5 shrink-0" />
                   <span>{pendingTips.length > 1 ? `Claim All (${pendingTips.length})` : "Claim Balance"}</span>
                 </button>
               )}
             </div>
 
             {privacyView === "owner" ? (
-              <div className="space-y-5">
-                <div className="space-y-1.5">
+              <div className="space-y-4 sm:space-y-5">
+                <div className="space-y-1">
                   <p className="text-xs font-medium text-[#BFAFB4]">
-                    {safePendingTotal > 0 ? "Claimable balance" : "Shielded balance"}
+                    {safePendingTotal > 0
+                      ? "Claimable in escrow"
+                      : safeInFlightTotal > 0
+                      ? "Confirming to your wallet"
+                      : safeClaimedTotal > 0
+                      ? "Total shielded received"
+                      : "Shielded balance"}
                   </p>
-                  <p className="text-4xl sm:text-[42px] leading-tight font-bold tracking-tight text-[#FAF6EE] tabular-nums">
-                    {formatZecValue(safePendingTotal)}{" "}
-                    <span className="text-xl font-medium text-[#BFAFB4]">ZEC</span>
-                    <span className="ml-2.5 text-sm font-normal text-[#967E85]">
-                      ≈ {safePendingTotal > 0 ? formatZecToUsd(safePendingTotal) : "$0.00"}
-                    </span>
-                  </p>
+                  {(() => {
+                    const heroZec =
+                      safePendingTotal > 0
+                        ? safePendingTotal
+                        : safeInFlightTotal > 0
+                        ? safeInFlightTotal
+                        : safeClaimedTotal;
+                    return (
+                      <div className="flex items-baseline flex-wrap gap-x-2 gap-y-0.5">
+                        <p className="text-3xl sm:text-[42px] leading-tight font-bold tracking-tight text-[#FAF6EE] tabular-nums">
+                          {formatZecValue(heroZec)}{" "}
+                          <span className="text-lg sm:text-xl font-medium text-[#BFAFB4]">ZEC</span>
+                        </p>
+                        <span className="text-sm font-normal text-[#967E85]">
+                          ≈ {heroZec > 0 ? formatZecToUsd(heroZec) : "$0.00"}
+                        </span>
+                      </div>
+                    );
+                  })()}
                   <p className="text-xs text-[#967E85] pt-0.5">
                     Only you can see this.
                     {syncingTips.length > 0 && allClaimable.length === 0 && (
                       <span className="ml-2 text-amber-400 font-medium">
-                        ({syncingTips.length} syncing on-chain...)
+                        ({syncingTips.length} confirming on Zcash...)
                       </span>
                     )}
                   </p>
                 </div>
 
-                <div className="inline-flex flex-wrap items-center rounded-lg bg-[#21171A] border border-[#342529] divide-x divide-[#342529] text-xs">
-                  <div className="px-3 py-1.5 flex items-center gap-1.5">
-                    <ArrowDownLeft className="w-3.5 h-3.5 text-emerald-400" />
+                <div className="grid grid-cols-2 w-full sm:w-auto sm:inline-flex items-center rounded-xl sm:rounded-lg bg-[#21171A] border border-[#342529] text-xs overflow-hidden">
+                  <div className="px-3 py-2 sm:py-1.5 flex items-center gap-1.5 border-r border-[#342529]">
+                    <ArrowDownLeft className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                     <span className="text-[#967E85]">In</span>
-                    <span className="font-mono font-semibold text-[#FAF6EE]">+{formatZecValue(safeClaimedTotal + safePendingTotal)}</span>
+                    <span className="font-mono font-semibold text-[#FAF6EE]">
+                      +{formatZecValue(safeClaimedTotal + safePendingTotal + safeInFlightTotal)}
+                    </span>
                   </div>
-                  <div className="px-3 py-1.5 flex items-center gap-1.5">
-                    <ArrowUpRight className="w-3.5 h-3.5 text-rose-400" />
+                  <div className="px-3 py-2 sm:py-1.5 flex items-center gap-1.5">
+                    <ArrowUpRight className="w-3.5 h-3.5 text-rose-400 shrink-0" />
                     <span className="text-[#967E85]">Out</span>
                     <span className="font-mono font-semibold text-[#FAF6EE]">-{formatZecValue(safeSentTotal)}</span>
                   </div>
                   {safeClaimedTotal > 0 && (
-                    <div className="px-3 py-1.5 flex items-center gap-1.5 text-emerald-300">
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span className="font-mono font-semibold">{formatZecValue(safeClaimedTotal)} ZEC</span>
+                    <div className="col-span-2 sm:col-span-1 px-3 py-2 sm:py-1.5 flex items-center gap-1.5 text-emerald-300 border-t border-[#342529] sm:border-t-0 sm:border-l">
+                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                      <span className="font-mono font-semibold">{formatZecValue(safeClaimedTotal)} ZEC claimed</span>
                     </div>
                   )}
                 </div>
@@ -751,18 +796,61 @@ export function DashboardOverview({
                         ? item.isIncoming
                           ? `Request from @${item.requesterHandle || "someone"}`
                           : `Request to @${item.targetHandle || "recipient"}`
+                        : item.isAnonymous
+                        ? `Tip to @${item.recipientHandle || "creator"} (Anonymous)`
                         : `Tip to @${item.recipientHandle || "creator"}`;
                     return (
-                      <div key={`${item.type}-${item.id}`} className="py-2.5 flex items-center justify-between gap-2 text-xs">
+                      <div
+                        key={`${item.type}-${item.id}`}
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => onSelectHub?.("activity")}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            onSelectHub?.("activity");
+                          }
+                        }}
+                        className="py-2.5 px-2 -mx-2 rounded-lg hover:bg-butter-50 transition-colors flex items-center justify-between gap-2 text-xs cursor-pointer"
+                      >
                         <div className="min-w-0">
                           <p className="font-semibold text-brown-950 truncate">{rowTitle}</p>
-                          <p className="text-[11px] text-brown-500">{item.date}</p>
+                          <div className="flex items-center gap-2 mt-0.5 flex-wrap">
+                            <span className="text-[11px] text-brown-500">{item.date}</span>
+                            {item.txid && (
+                              <a
+                                href={getZcashExplorerUrl(item.txid)}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                onClick={(e) => e.stopPropagation()}
+                                className="inline-flex items-center gap-1 font-mono text-[10px] bg-butter-50 border border-butter-200 hover:border-brown-400 px-1.5 py-0.5 rounded-full text-brown-700 hover:text-brown-950 transition-colors"
+                                title={`View ${item.txidLabel || "Tx"} on Zcash Explorer`}
+                              >
+                                <span>{item.txidLabel || "Tx"}: {truncateAddress(item.txid, 4, 4)}</span>
+                                <ExternalLink className="w-2.5 h-2.5" />
+                              </a>
+                            )}
+                          </div>
                         </div>
                         <div className="flex items-center gap-2 shrink-0">
                           <span className="font-mono font-semibold text-brown-900">
-                            {item.amountZec} ZEC
+                            {formatZecValue(item.amountZec)} ZEC
                           </span>
-                          <StatusBadge status={item.status} />
+                          {item.type === "paylink" && item.paidTxid && item.forwardTxid ? (
+                            <StatusBadge
+                              status={item.status === "FORWARD_PENDING" ? "CONFIRMING" : "SETTLED"}
+                              customLabel={item.status === "FORWARD_PENDING" ? "Confirming" : "Disbursed"}
+                            />
+                          ) : item.type === "request" && item.isIncoming && item.paidTxid ? (
+                            <StatusBadge status="FULFILLED" customLabel="Paid" />
+                          ) : item.type === "request" && !item.isIncoming && item.paidTxid && item.forwardTxid ? (
+                            <StatusBadge
+                              status={item.status === "FORWARD_PENDING" ? "CONFIRMING" : "SETTLED"}
+                              customLabel={item.status === "FORWARD_PENDING" ? "Confirming" : "Disbursed"}
+                            />
+                          ) : (
+                            <StatusBadge status={item.status} />
+                          )}
                         </div>
                       </div>
                     );
@@ -971,7 +1059,7 @@ export function DashboardOverview({
                         {item.txid && (
                           <div className="inline-flex items-center gap-1 font-mono text-[10px] bg-butter-50 border border-butter-200 px-2 py-0.5 rounded-full text-brown-700 shrink-0">
                             <span title={item.txid} className="whitespace-nowrap font-medium">
-                              Tx: {truncateAddress(item.txid, 4, 4)}
+                              {item.txidLabel || "Tx"}: {truncateAddress(item.txid, 4, 4)}
                             </span>
                             <button
                               type="button"

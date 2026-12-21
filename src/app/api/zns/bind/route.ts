@@ -69,9 +69,10 @@ export async function POST(req: NextRequest) {
     // 2. Must additionally supply independent cryptographic proof: either a confirmed on-chain
     //    registrationTxid OR a valid secp256k1 signature over the server challengeMessage.
     const rawChallenge = typeof dbUser.znsChallengeNonce === "string" ? dbUser.znsChallengeNonce : "";
-    const [pendingUa, serverNonce] = rawChallenge.includes("::")
-      ? rawChallenge.split("::")
-      : [rawChallenge, ""];
+    const challengeParts = rawChallenge.includes("::") ? rawChallenge.split("::") : [rawChallenge, "", "new_claim"];
+    const pendingUa = challengeParts[0] || "";
+    const serverNonce = challengeParts[1] || "";
+    const challengeMode = challengeParts[2] === "verify_existing" ? "verify_existing" : "new_claim";
 
     const hasActiveChallenge = Boolean(
       dbUser.znsChallengeTarget === resolved.displayName &&
@@ -141,12 +142,11 @@ export async function POST(req: NextRequest) {
     }
 
     // Proof Path B: Confirmed on-chain Zcash registration transaction ID
-    // STRICT TX BINDING (SEC-02):
-    // 1. Accepts explicit registrationTxid OR canonical `resolved.txid` reported by ZNS once the
-    //    ZNS treasury detects & confirms the registration payment on-chain (`method === "zip321_claim"`).
-    // 2. Must not be replayed across another VeilX account.
-    // 3. If ZNS resolver provides canonical registration txid (`resolved.txid`), MUST match it.
-    // 4. Transaction must have >= 1 confirmation and blocktime >= challenge creation time.
+    // STRICT TX BINDING (F12 / SEC-02):
+    // 1. NEVER permitted for `verify_existing` challenges (prevents replaying public on-chain registration txids).
+    // 2. ZNS resolver MUST report a canonical 64-hex `resolved.txid`, and `candidateTxid` MUST match it exactly.
+    // 3. Must not be replayed across another VeilX account.
+    // 4. Transaction must have >= 1 confirmation, non-zero blocktime, and blocktime >= challenge creation time (no pre-challenge grace).
     const explicitTxid =
       typeof registrationTxid === "string" && /^[0-9a-fA-F]{64}$/.test(registrationTxid.trim())
         ? registrationTxid.trim().toLowerCase()
@@ -158,21 +158,28 @@ export async function POST(req: NextRequest) {
     const candidateTxid =
       explicitTxid || (method === "zip321_claim" ? resolverTxid : "");
 
-    if (!hasCryptographicProof && hasActiveChallenge && candidateTxid) {
+    if (
+      !hasCryptographicProof &&
+      hasActiveChallenge &&
+      challengeMode === "new_claim" &&
+      resolverTxid &&
+      candidateTxid &&
+      candidateTxid === resolverTxid
+    ) {
       try {
         const replayed = await User.findOne({
           znsLastTxid: candidateTxid,
           xUserId: { $ne: user.xUserId },
         }).lean();
 
-        const matchesResolverTxid = !resolverTxid || resolverTxid === candidateTxid;
-        if (!replayed && matchesResolverTxid) {
+        if (!replayed) {
           const rawTx = await zallet.call<any>("getrawtransaction", [candidateTxid, 1]);
           const challengeCreatedAtSec = dbUser.znsChallengeExpiresAt
             ? Math.floor((new Date(dbUser.znsChallengeExpiresAt).getTime() - 60 * 60 * 1000) / 1000)
             : 0;
           const txTime = Number(rawTx?.blocktime || rawTx?.time || 0);
-          const minedAfterChallenge = !txTime || txTime >= challengeCreatedAtSec - 300;
+          const minedAfterChallenge =
+            challengeCreatedAtSec > 0 && txTime > 0 && txTime >= challengeCreatedAtSec;
           if (rawTx && (rawTx.confirmations || 0) >= 1 && minedAfterChallenge) {
             hasCryptographicProof = true;
             verificationMethod = "zip321_tx_proof";

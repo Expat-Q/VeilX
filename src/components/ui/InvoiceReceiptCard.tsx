@@ -50,169 +50,200 @@ export function InvoiceReceiptCard({
 
   const typeLabel =
     type === "tip"
-      ? "Creator Escrow Tip"
+      ? "Shielded Tip"
       : type === "request"
-      ? "Payment Request Settlement"
-      : "PayLink Invoice Settlement";
+      ? "Payment Request"
+      : "PayLink Payment";
 
   /**
-   * Generates a high-resolution 1200x800 PNG receipt using HTML5 Canvas
+   * Generates a crisp, standard portrait payment receipt PNG (760x1040)
    */
   const handleDownload = () => {
     setIsGenerating(true);
 
     try {
+      const W = 760;
+      const H = 1040;
       const canvas = document.createElement("canvas");
-      canvas.width = 1200;
-      canvas.height = 760;
+      canvas.width = W;
+      canvas.height = H;
       const ctx = canvas.getContext("2d");
 
       if (!ctx) {
         throw new Error("Could not initialize canvas context");
       }
 
-      // 1. Background Fill (Warm Butter Cream)
-      ctx.fillStyle = "#FBF9F1";
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      // 1. Subtle warm canvas backdrop
+      ctx.fillStyle = "#F5EFE2";
+      ctx.fillRect(0, 0, W, H);
 
-      // 2. Outer Border (Classic Warm Gold)
-      ctx.lineWidth = 6;
-      ctx.strokeStyle = "#E5DCC3";
-      ctx.strokeRect(20, 20, canvas.width - 40, canvas.height - 40);
+      // 2. Main Receipt Card (Portrait, generous margins)
+      const cardX = 48;
+      const cardY = 48;
+      const cardW = W - 96;
+      const cardH = H - 96;
 
-      // 3. Header Card Banner
-      ctx.fillStyle = "#261C14"; // Dark rich espresso
-      ctx.beginPath();
-      ctx.roundRect(40, 40, canvas.width - 80, 110, 16);
-      ctx.fill();
-
-      // Header Brand Text
-      ctx.fillStyle = "#FFFFFF";
-      ctx.font = "bold 38px sans-serif";
-      ctx.fillText("VeilX", 70, 105);
-
-      ctx.fillStyle = "#E5DCC3";
-      ctx.font = "bold 18px monospace";
-      ctx.fillText("SHIELDED ESCROW PAYMENT RECEIPT", 185, 85);
-
-      ctx.font = "14px monospace";
-      ctx.fillText(`RECEIPT #${receiptId}  •  ${formattedDate}`, 185, 115);
-
-      // Status Badge (Top Right)
-      ctx.fillStyle = "#10B981"; // Emerald
-      ctx.beginPath();
-      ctx.roundRect(canvas.width - 260, 68, 180, 48, 24);
-      ctx.fill();
-
-      ctx.fillStyle = "#FFFFFF";
-      ctx.font = "bold 16px sans-serif";
-      ctx.textAlign = "center";
-      ctx.fillText("✓ CONFIRMED", canvas.width - 170, 98);
-      ctx.textAlign = "left"; // Reset
-
-      // 4. Main Receipt Body (White Card)
+      ctx.save();
+      ctx.shadowColor = "rgba(30, 19, 21, 0.08)";
+      ctx.shadowBlur = 28;
+      ctx.shadowOffsetY = 10;
       ctx.fillStyle = "#FFFFFF";
       ctx.beginPath();
-      ctx.roundRect(40, 170, canvas.width - 80, 460, 20);
+      ctx.roundRect(cardX, cardY, cardW, cardH, 28);
       ctx.fill();
-      ctx.lineWidth = 2;
-      ctx.strokeStyle = "#EAE2CC";
+      ctx.restore();
+
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = "#E8DEC8";
+      ctx.beginPath();
+      ctx.roundRect(cardX, cardY, cardW, cardH, 28);
       ctx.stroke();
 
-      // Type Label
-      ctx.fillStyle = "#8C7B6B";
-      ctx.font = "bold 16px sans-serif";
-      ctx.fillText(typeLabel.toUpperCase(), 80, 220);
+      const padX = cardX + 48;
+      const rightX = cardX + cardW - 48;
 
-      // Main Amount Display
-      ctx.fillStyle = "#261C14";
-      ctx.font = "bold 52px monospace";
-      ctx.fillText(`${amountZec} ZEC`, 80, 280);
+      // 3. Top Brand Row (VeilX + Confirmed Pill)
+      ctx.fillStyle = "#1E1315";
+      ctx.font = "800 30px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
+      ctx.textAlign = "left";
+      ctx.fillText("VeilX", padX, cardY + 66);
+
+      // Status Pill (Top Right)
+      const badgeW = 136;
+      const badgeH = 34;
+      ctx.fillStyle = "#ECFDF5";
+      ctx.beginPath();
+      ctx.roundRect(rightX - badgeW, cardY + 38, badgeW, badgeH, 17);
+      ctx.fill();
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = "#A7F3D0";
+      ctx.stroke();
+
+      ctx.fillStyle = "#047857";
+      ctx.font = "700 13px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText("✓  Confirmed", rightX - badgeW / 2, cardY + 60);
+
+      // Receipt # and Date
+      ctx.textAlign = "left";
+      ctx.fillStyle = "#8C767B";
+      ctx.font = "500 13px monospace";
+      ctx.fillText(`#${receiptId}  ·  ${formattedDate}`, padX, cardY + 96);
+
+      // Hairline Divider
+      ctx.strokeStyle = "#F0E8D8";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(padX, cardY + 124);
+      ctx.lineTo(rightX, cardY + 124);
+      ctx.stroke();
+
+      // 4. Centered Hero Amount Section
+      ctx.textAlign = "center";
+      const centerX = W / 2;
+
+      ctx.fillStyle = "#8C767B";
+      ctx.font = "700 13px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
+      ctx.fillText(typeLabel.toUpperCase(), centerX, cardY + 174);
+
+      ctx.fillStyle = "#1E1315";
+      ctx.font = "800 54px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
+      ctx.fillText(`${amountZec} ZEC`, centerX, cardY + 240);
 
       if (amountUsd) {
         ctx.fillStyle = "#059669";
-        ctx.font = "bold 22px sans-serif";
-        ctx.fillText(`≈ ${amountUsd} USD`, 80, 318);
+        ctx.font = "600 20px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
+        ctx.fillText(`≈ ${amountUsd} USD`, centerX, cardY + 278);
       }
 
-      // Divider Line
-      ctx.strokeStyle = "#F0EAD6";
+      // Dashed Receipt Tear-Line Divider
+      ctx.save();
+      ctx.strokeStyle = "#E4D9C3";
       ctx.lineWidth = 2;
+      ctx.setLineDash([7, 7]);
       ctx.beginPath();
-      ctx.moveTo(80, 345);
-      ctx.lineTo(canvas.width - 80, 345);
+      ctx.moveTo(padX, cardY + 324);
+      ctx.lineTo(rightX, cardY + 324);
       ctx.stroke();
+      ctx.restore();
 
-      // Details Columns
-      const leftCol = 80;
-      const rightCol = 650;
+      // 5. Clean Single-Column Key-Value Rows
+      const rows: Array<{ label: string; value: string; italic?: boolean }> = [
+        {
+          label: "Recipient",
+          value: recipientName ? `@${cleanHandle} (${recipientName})` : `@${cleanHandle}`,
+        },
+        {
+          label: "From",
+          value: isAnonymous ? "Anonymous" : `@${payerUsername || "Supporter"}`,
+        },
+      ];
 
-      // Row 1: Recipient & Payer
-      ctx.fillStyle = "#736456";
-      ctx.font = "15px sans-serif";
-      ctx.fillText("Recipient:", leftCol, 385);
-      ctx.fillStyle = "#261C14";
-      ctx.font = "bold 20px sans-serif";
-      ctx.fillText(`@${cleanHandle} ${recipientName ? `(${recipientName})` : ""}`, leftCol, 415);
+      if (memo?.trim()) {
+        rows.push({
+          label: "Note",
+          value: `"${memo.trim().slice(0, 42)}"`,
+          italic: true,
+        });
+      }
 
-      ctx.fillStyle = "#736456";
-      ctx.font = "15px sans-serif";
-      ctx.fillText("Payer:", rightCol, 385);
-      ctx.fillStyle = "#261C14";
-      ctx.font = "bold 20px sans-serif";
-      ctx.fillText(isAnonymous ? "Anonymous Supporter (Shielded)" : `@${payerUsername || "Supporter"}`, rightCol, 415);
-
-      // Row 2: Memo & Network
-      ctx.fillStyle = "#736456";
-      ctx.font = "15px sans-serif";
-      ctx.fillText("Memo / Purpose:", leftCol, 465);
-      ctx.fillStyle = "#261C14";
-      ctx.font = "italic 18px sans-serif";
-      const cleanMemo = memo?.trim() ? `"${memo.trim().slice(0, 45)}"` : "VeilX Shielded Escrow Settlement";
-      ctx.fillText(cleanMemo, leftCol, 495);
-
-      ctx.fillStyle = "#736456";
-      ctx.font = "15px sans-serif";
-      ctx.fillText("Settlement Network:", rightCol, 465);
-      ctx.fillStyle = "#261C14";
-      ctx.font = "bold 18px sans-serif";
-      ctx.fillText("Zcash Mainnet (NU5 / Orchard Pool)", rightCol, 495);
-
-      // Row 3: On-Chain Proof
-      ctx.fillStyle = "#736456";
-      ctx.font = "15px sans-serif";
-      ctx.fillText("Transaction Hash (TxID):", leftCol, 545);
-      ctx.fillStyle = "#1E3A8A"; // Blue
-      ctx.font = "16px monospace";
-      const displayTxid = txid || "Pending on-chain verification";
-      ctx.fillText(displayTxid, leftCol, 575);
-
-      ctx.fillStyle = "#736456";
-      ctx.font = "15px sans-serif";
-      ctx.fillText("Miner Network Fee:", rightCol, 545);
-      ctx.fillStyle = "#261C14";
-      ctx.font = "bold 18px monospace";
-      ctx.fillText("0.00010000 ZEC", rightCol, 575);
-
-      // 5. Security & Verification Footer
-      ctx.fillStyle = "#3D2E22";
-      ctx.beginPath();
-      ctx.roundRect(40, 645, canvas.width - 80, 75, 14);
-      ctx.fill();
-
-      ctx.fillStyle = "#D4AF37"; // Gold
-      ctx.font = "bold 15px sans-serif";
-      ctx.fillText("🔒 ZERO-KNOWLEDGE CRYPTOGRAPHIC GUARANTEE", 70, 678);
-
-      ctx.fillStyle = "#F5EFE6";
-      ctx.font = "13px sans-serif";
-      ctx.fillText(
-        "Funds are secured in autonomous Zcash escrow. Recipient can claim funds directly into any shielded Zcash wallet.",
-        70,
-        702
+      rows.push(
+        { label: "Network", value: "Zcash Mainnet (Shielded)" },
+        { label: "Network Fee", value: "0.0001 ZEC" }
       );
 
-      // 6. Trigger Download
+      let rowY = cardY + 382;
+      const rowGap = 56;
+
+      for (const row of rows) {
+        ctx.textAlign = "left";
+        ctx.fillStyle = "#7D686D";
+        ctx.font = "500 16px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
+        ctx.fillText(row.label, padX, rowY);
+
+        ctx.textAlign = "right";
+        ctx.fillStyle = "#1E1315";
+        ctx.font = row.italic
+          ? "italic 500 16px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"
+          : "700 16px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
+        ctx.fillText(row.value, rightX, rowY);
+
+        rowY += rowGap;
+      }
+
+      // 6. Dedicated Full-Width Transaction Hash Box (Zero Overlap!)
+      const txBoxY = cardY + cardH - 210;
+      const txBoxH = 104;
+      ctx.fillStyle = "#FAF6EE";
+      ctx.beginPath();
+      ctx.roundRect(padX, txBoxY, rightX - padX, txBoxH, 16);
+      ctx.fill();
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = "#EAE0CA";
+      ctx.stroke();
+
+      ctx.textAlign = "left";
+      ctx.fillStyle = "#7D686D";
+      ctx.font = "700 12px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
+      ctx.fillText("TRANSACTION ID", padX + 20, txBoxY + 30);
+
+      ctx.fillStyle = "#1E1315";
+      ctx.font = "500 14px monospace";
+      const displayTxid = txid || "Pending on-chain confirmation";
+      if (displayTxid.length > 36) {
+        ctx.fillText(displayTxid.slice(0, 32), padX + 20, txBoxY + 58);
+        ctx.fillText(displayTxid.slice(32), padX + 20, txBoxY + 82);
+      } else {
+        ctx.fillText(displayTxid, padX + 20, txBoxY + 66);
+      }
+
+      // 7. Minimal, Clean Footer
+      ctx.textAlign = "center";
+      ctx.fillStyle = "#967E85";
+      ctx.font = "500 13px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
+      ctx.fillText("Private Zcash Payment  ·  veilxapp.xyz", centerX, cardY + cardH - 44);
+
+      // 8. Trigger Download
       const dataUrl = canvas.toDataURL("image/png");
       const link = document.createElement("a");
       link.download = `veilx-receipt-${cleanHandle}-${Date.now().toString().slice(-6)}.png`;

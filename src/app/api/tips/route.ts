@@ -11,7 +11,7 @@ export async function GET(req: NextRequest) {
     if (!user) {
       return NextResponse.json({ success: true, tips: [] });
     }
-    const tips = await dbService.getTips(user.xUsername, user.userId);
+    const tips = await dbService.getTips(user.xUsername, user.userId, false, user.xUserId);
     return NextResponse.json({ success: true, tips });
   } catch (error) {
     console.error("Fetch tips error:", error);
@@ -84,7 +84,10 @@ export async function POST(req: NextRequest) {
     }
 
     const tip = await dbService.createTip({
-      senderUserId: isAnonymous ? undefined : user?.userId,
+      // Always link senderUserId for authenticated tippers so they can see their own sent
+      // tip & deposit tx hash in Activity; getTips redacts sender fields from recipients
+      // whenever isAnonymous is true.
+      senderUserId: user?.userId,
       senderUsername: isAnonymous ? undefined : user?.xUsername,
       recipientXUserId: resolvedXUserId!,
       recipientUsername: canonicalUsername,

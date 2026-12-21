@@ -91,7 +91,8 @@ export function RequestModal({ isOpen, onClose, inline = false, initialUser }: R
   }, []);
 
   const { formatZecToUsd } = useZecPrice();
-  const addressValidation = shieldedUa.trim() ? validateZcashAddressFull(shieldedUa.trim(), "mainnet") : null;
+  const activeZcashNetwork = process.env.NEXT_PUBLIC_ZCASH_NETWORK === "testnet" ? "testnet" : "mainnet";
+  const addressValidation = shieldedUa.trim() ? validateZcashAddressFull(shieldedUa.trim(), activeZcashNetwork) : null;
 
   // Result state
   const [createdLink, setCreatedLink] = useState<string | null>(null);

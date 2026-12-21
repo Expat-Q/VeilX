@@ -35,7 +35,6 @@ export async function POST(req: NextRequest) {
     const body: PcztFinalizeRequest & {
       transparentUtxo?: ShieldingPcztParams["transparentUtxo"];
       expiryHeight?: number;
-      pcztSignedHex?: string;
     } = await req.json().catch(() => ({}));
 
     const { tipId, paylinkSlug, requestId, destinationAddress: rawDest, proofBundle } = body;
@@ -372,8 +371,24 @@ export async function POST(req: NextRequest) {
     // 6. Sign Transparent Input & Assemble Shielding Transaction (NU8 height-aware)
     const chainInfo = await zalletClient.getBlockchainInfo().catch(() => ({ blocks: 3685000 }));
     const consensusBranchId = await zalletClient.getActiveConsensusBranchId(chainInfo.blocks);
-    // Always compute expiryHeight server-side (ignore client-supplied expiryHeight — SEC-06)
-    const expiryHeight = chainInfo.blocks + 50;
+    // Bound expiryHeight server-side (SEC-06): allow the prepared expiryHeight only if within
+    // [blocks + 5, blocks + 100] so a block arriving mid-proof doesn't invalidate the binding sig.
+    const preparedExpiry = Number((body as any)?.pcztParams?.expiryHeight ?? (body as any)?.expiryHeight);
+    const expiryHeight =
+      Number.isFinite(preparedExpiry) &&
+      preparedExpiry >= chainInfo.blocks + 5 &&
+      preparedExpiry <= chainInfo.blocks + 100
+        ? Math.floor(preparedExpiry)
+        : chainInfo.blocks + 50;
+
+    // Resolve live Ironwood/Orchard anchor (accept client's bundle anchor if valid 64-hex so
+    // a block advancing during client Halo 2 proving doesn't reject a valid recent anchor)
+    const liveAnchor = await zalletClient.getLiveOrchardAnchor().catch(() => undefined);
+    const clientAnchor =
+      typeof proofBundle?.anchorHex === "string" && /^[0-9a-fA-F]{64}$/.test(proofBundle.anchorHex)
+        ? proofBundle.anchorHex
+        : undefined;
+    const anchorHex = clientAnchor || liveAnchor;
 
     let rawTxHex = "";
 
@@ -400,6 +415,7 @@ export async function POST(req: NextRequest) {
       expiryHeight,
       network: ZCASH_NETWORK === "testnet" ? "testnet" : "mainnet",
       consensusBranchId,
+      anchorHex,
     };
 
     // Method A: Native WASM engine finalize_shielding_transaction (canonical ZIP-244 BLAKE2b sighash)
@@ -446,10 +462,20 @@ export async function POST(req: NextRequest) {
       if (ALLOW_PAYMENT_SIMULATION) {
         broadcastTxid = `sim_tx_${crypto.randomBytes(28).toString("hex")}`;
       } else {
-        console.error(`[pczt-finalize] Broadcast failed:`, broadcastErr);
-        await rollbackItemState(db, itemType, entityId, broadcastErr.message || "Broadcast failed");
+        console.error(`[pczt-finalize] Broadcast uncertain/failed:`, broadcastErr);
+        // F03 Fail-Closed: Never roll back to FUNDED / SETTLING after broadcast submission;
+        // a network timeout does not prove the transaction was rejected.
+        await markUncertainBroadcastState(
+          db,
+          itemType,
+          entityId,
+          broadcastErr.message || "Broadcast outcome uncertain"
+        );
         return NextResponse.json<PcztFinalizeResponse>(
-          { success: false, error: `Transaction broadcast rejected by Zcash network: ${broadcastErr.message || broadcastErr}` },
+          {
+            success: false,
+            error: `Transaction broadcast outcome uncertain: ${broadcastErr.message || broadcastErr}. Item kept locked in verification state for safety.`,
+          },
           { status: 500 }
         );
       }
@@ -468,15 +494,16 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 9. Update Database Record to Confirmed Terminal State
+    // 9. F08 Finality: Record broadcast txid in non-terminal BROADCASTED / FORWARD_PENDING state;
+    // /api/cron/reconcile promotes to CLAIMED / PAID / FULFILLED once confirmations >= 1.
     if (itemType === "tip") {
       await db.collection("tips").updateOne(
         { _id: new ObjectId(tipId) },
         {
           $set: {
-            status: "CLAIMED",
+            status: "BROADCASTED",
             claimTxid: broadcastTxid,
-            claimedAt: new Date(),
+            payoutSubmittedAt: new Date(),
             claimedByXUserId: user?.xUserId || null,
             payoutError: null,
           },
@@ -487,7 +514,7 @@ export async function POST(req: NextRequest) {
         { slug: paylinkSlug },
         {
           $set: {
-            status: "PAID",
+            status: "FORWARD_PENDING",
             forwardTxid: broadcastTxid,
             paidAt: itemDoc.paidAt || new Date(),
             payoutError: null,
@@ -499,7 +526,7 @@ export async function POST(req: NextRequest) {
         { _id: new ObjectId(requestId) },
         {
           $set: {
-            status: "FULFILLED",
+            status: "FORWARD_PENDING",
             forwardTxid: broadcastTxid,
             paidAt: itemDoc.paidAt || new Date(),
             payoutError: null,
@@ -509,13 +536,13 @@ export async function POST(req: NextRequest) {
     }
 
     const explorerUrl = getExplorerUrl(broadcastTxid, ZCASH_NETWORK);
-    console.log(`[pczt-finalize] ✓ Successfully settled ${itemType} ${entityId} with genuine TxID: ${broadcastTxid}`);
+    console.log(`[pczt-finalize] ✓ Broadcasted ${itemType} ${entityId} with genuine TxID: ${broadcastTxid} (awaiting confirmation)`);
 
     return NextResponse.json<PcztFinalizeResponse>({
       success: true,
       txid: broadcastTxid,
       explorerUrl,
-      status: "SETTLED",
+      status: "BROADCASTED",
     });
   } catch (err: any) {
     console.error("[pczt-finalize] Fatal unhandled error:", err);
@@ -523,6 +550,34 @@ export async function POST(req: NextRequest) {
       { success: false, error: err.message || "Failed to finalize PCZT transaction" },
       { status: 500 }
     );
+  }
+}
+
+async function markUncertainBroadcastState(
+  db: any,
+  itemType: "tip" | "paylink" | "request",
+  entityId: string,
+  errorMsg?: string
+) {
+  try {
+    if (itemType === "tip") {
+      await db.collection("tips").updateOne(
+        { _id: new ObjectId(entityId) },
+        { $set: { status: "PENDING_VERIFICATION", payoutError: errorMsg || "Broadcast outcome uncertain" } }
+      );
+    } else if (itemType === "paylink") {
+      await db.collection("paymentlinks").updateOne(
+        { slug: entityId },
+        { $set: { status: "FORWARD_PENDING", payoutError: errorMsg || "Broadcast outcome uncertain" } }
+      );
+    } else {
+      await db.collection("paymentrequests").updateOne(
+        { _id: new ObjectId(entityId) },
+        { $set: { status: "FORWARD_PENDING", payoutError: errorMsg || "Broadcast outcome uncertain" } }
+      );
+    }
+  } catch (err) {
+    console.error(`[markUncertainBroadcastState] Failed to lock ${itemType} ${entityId}:`, err);
   }
 }
 

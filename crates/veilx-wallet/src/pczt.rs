@@ -17,12 +17,13 @@ use sha2::{Digest, Sha256};
 use wasm_bindgen::prelude::*;
 
 use crate::orchard_builder::{
-    build_and_prove_shielding_bundle, serialize_v5_orchard_bundle, write_compact_size,
-    ShieldingOrchardBundle, EMPTY_TREE_ANCHOR_HEX,
+    compute_shielding_bundle_commitment, prove_and_authorize_unauth_bundle,
+    serialize_v5_orchard_bundle, write_compact_size, ShieldingOrchardBundle,
+    EMPTY_TREE_ANCHOR_HEX,
 };
 use crate::transaction::{
-    p2pkh_script, MAINNET_NU7_BRANCH_ID, TESTNET_NU7_BRANCH_ID,
-    TX_VERSION_5_HEADER, VERSION_GROUP_ID_V5,
+    is_post_nu6_3_ironwood, p2pkh_script, TX_VERSION_5_HEADER, TX_VERSION_6_HEADER,
+    VERSION_GROUP_ID_V5, VERSION_GROUP_ID_V6,
 };
 
 fn blake2b_personal(personal: &[u8], data: &[u8]) -> [u8; 32] {
@@ -126,7 +127,7 @@ pub fn resolve_consensus_branch_id(network: &str, explicit_branch: Option<u32>) 
     }
 }
 
-/// Precomputes ZIP-244 digests and sighashes for a shielding transaction.
+/// Precomputes ZIP-244 (V5) or ZIP-229 (V6 Ironwood) digests and sighashes for a shielding transaction.
 pub fn precompute_shielding_digests(
     utxo: &TransparentUtxoInfo,
     script_pubkey: &[u8],
@@ -135,11 +136,17 @@ pub fn precompute_shielding_digests(
     orchard_bundle_commitment: &[u8; 32],
 ) -> Result<([u8; 32], [u8; 32], [u8; 32]), String> {
     let lock_time = 0u32;
+    let is_ironwood = is_post_nu6_3_ironwood(consensus_branch_id);
 
     // 1. Header Digest: BLAKE2b-256("ZTxIdHeadersHash", header || version_group || branch_id || lock_time || expiry)
     let mut header_data = Vec::with_capacity(20);
-    header_data.extend_from_slice(&TX_VERSION_5_HEADER);
-    header_data.extend_from_slice(&VERSION_GROUP_ID_V5);
+    if is_ironwood {
+        header_data.extend_from_slice(&TX_VERSION_6_HEADER);
+        header_data.extend_from_slice(&VERSION_GROUP_ID_V6);
+    } else {
+        header_data.extend_from_slice(&TX_VERSION_5_HEADER);
+        header_data.extend_from_slice(&VERSION_GROUP_ID_V5);
+    }
     header_data.extend_from_slice(&consensus_branch_id.to_le_bytes());
     header_data.extend_from_slice(&lock_time.to_le_bytes());
     header_data.extend_from_slice(&expiry_height.to_le_bytes());
@@ -172,16 +179,30 @@ pub fn precompute_shielding_digests(
 
     let sapling_digest = blake2b_personal(b"ZTxIdSaplingHash", &[]);
     let orchard_digest = *orchard_bundle_commitment;
+    let empty_orchard_v6 = if is_ironwood {
+        Some(
+            orchard::bundle::commitments::hash_bundle_txid_empty(
+                orchard::ValuePool::Orchard,
+                TxVersion::V6,
+            )
+            .map_err(|e| format!("Empty orchard commitment error: {:?}", e))?,
+        )
+    } else {
+        None
+    };
 
     // 5. TxID computation
     let mut tx_personal = [0u8; 16];
     tx_personal[0..12].copy_from_slice(b"ZcashTxHash_");
     tx_personal[12..16].copy_from_slice(&consensus_branch_id.to_le_bytes());
 
-    let mut txid_input = Vec::with_capacity(128);
+    let mut txid_input = Vec::with_capacity(160);
     txid_input.extend_from_slice(&header_digest);
     txid_input.extend_from_slice(&transparent_txid_digest);
     txid_input.extend_from_slice(&sapling_digest);
+    if let Some(ref eo) = empty_orchard_v6 {
+        txid_input.extend_from_slice(eo.as_bytes());
+    }
     txid_input.extend_from_slice(&orchard_digest);
     let raw_txid = blake2b_personal(&tx_personal, &txid_input);
 
@@ -217,10 +238,13 @@ pub fn precompute_shielding_digests(
     trans_sig_data.extend_from_slice(&txin_sig_digest);
     let transparent_sig_digest = blake2b_personal(b"ZTxIdTranspaHash", &trans_sig_data);
 
-    let mut sighash_transparent_preimage = Vec::with_capacity(128);
+    let mut sighash_transparent_preimage = Vec::with_capacity(160);
     sighash_transparent_preimage.extend_from_slice(&header_digest);
     sighash_transparent_preimage.extend_from_slice(&transparent_sig_digest);
     sighash_transparent_preimage.extend_from_slice(&sapling_digest);
+    if let Some(ref eo) = empty_orchard_v6 {
+        sighash_transparent_preimage.extend_from_slice(eo.as_bytes());
+    }
     sighash_transparent_preimage.extend_from_slice(&orchard_digest);
     let sighash_transparent = blake2b_personal(&tx_personal, &sighash_transparent_preimage);
 
@@ -236,10 +260,13 @@ pub fn precompute_shielding_digests(
     shielded_trans_sig_data.extend_from_slice(&empty_txin_sig_digest);
     let shielded_trans_sig_digest = blake2b_personal(b"ZTxIdTranspaHash", &shielded_trans_sig_data);
 
-    let mut sighash_shielded_preimage = Vec::with_capacity(128);
+    let mut sighash_shielded_preimage = Vec::with_capacity(160);
     sighash_shielded_preimage.extend_from_slice(&header_digest);
     sighash_shielded_preimage.extend_from_slice(&shielded_trans_sig_digest);
     sighash_shielded_preimage.extend_from_slice(&sapling_digest);
+    if let Some(ref eo) = empty_orchard_v6 {
+        sighash_shielded_preimage.extend_from_slice(eo.as_bytes());
+    }
     sighash_shielded_preimage.extend_from_slice(&orchard_digest);
     let sighash_shielded = blake2b_personal(&tx_personal, &sighash_shielded_preimage);
 
@@ -249,7 +276,7 @@ pub fn precompute_shielding_digests(
 /// Step 1: Pre-warm prover in Web Worker
 #[wasm_bindgen]
 pub fn prewarm_shielding_prover() -> bool {
-    let _ = &*crate::orchard_builder::V5_PROVING_KEY;
+    let _ = &*crate::orchard_wallet::ORCHARD_PROVING_KEY;
     true
 }
 
@@ -257,6 +284,7 @@ pub fn prewarm_shielding_prover() -> bool {
 pub fn prove_shielding_pczt_native(params: &ShieldingPcztParams) -> Result<ProverWorkerSuccessOutput, String> {
     let recip_bytes = parse_recipient_orchard_bytes(&params.recipient_raw_orchard_hex)?;
     let branch_id = resolve_consensus_branch_id(&params.network, params.consensus_branch_id);
+    let is_ironwood = is_post_nu6_3_ironwood(branch_id);
 
     let memo_bytes = if !params.memo_hex.is_empty() {
         hex::decode(&params.memo_hex).ok()
@@ -275,9 +303,37 @@ pub fn prove_shielding_pczt_native(params: &ShieldingPcztParams) -> Result<Prove
         return Err("Missing scriptPubKeyHex or escrowAddress in transparentUtxo".to_string());
     };
 
-    // Construct unproven bundle to extract canonical V5 bundle commitment
-    let anchor = Anchor::empty_tree();
-    let bundle_version = BundleVersion::orchard_v2();
+    // Construct unproven bundle ONCE so the commitment, sighash, Halo 2 proof, and binding signature
+    // all bind to the exact same bundle.
+    let (bundle_version, anchor, tx_version, bundle_anchor_hex) = if is_ironwood {
+        let anchor_str = params
+            .anchor_hex
+            .as_deref()
+            .ok_or_else(|| "Live anchorHex is required for Ironwood (V6) shielding transaction".to_string())?;
+        let anchor_raw = hex::decode(anchor_str).map_err(|e| format!("Invalid anchorHex: {}", e))?;
+        if anchor_raw.len() != 32 {
+            return Err(format!("anchorHex must be 32 bytes, got {}", anchor_raw.len()));
+        }
+        let mut anchor_bytes = [0u8; 32];
+        anchor_bytes.copy_from_slice(&anchor_raw);
+        let anc = Anchor::from_bytes(anchor_bytes)
+            .into_option()
+            .ok_or_else(|| "Invalid anchor bytes".to_string())?;
+        (
+            BundleVersion::ironwood_v3(),
+            anc,
+            TxVersion::V6,
+            anchor_str.to_string(),
+        )
+    } else {
+        (
+            BundleVersion::orchard_v2(),
+            Anchor::empty_tree(),
+            TxVersion::V5,
+            EMPTY_TREE_ANCHOR_HEX.to_string(),
+        )
+    };
+
     let flags = Flags::SPENDS_DISABLED;
     let mut builder = Builder::new(BundleType::DEFAULT, bundle_version, flags, anchor)
         .map_err(|e| format!("Builder init failed: {:?}", e))?;
@@ -304,7 +360,7 @@ pub fn prove_shielding_pczt_native(params: &ShieldingPcztParams) -> Result<Prove
         .ok_or_else(|| "Bundle was empty".to_string())?;
 
     let bundle_commitment: [u8; 32] = unauth_bundle
-        .commitment(TxVersion::V5)
+        .commitment(tx_version)
         .map_err(|e| format!("Bundle commitment error: {:?}", e))?
         .into();
 
@@ -316,13 +372,11 @@ pub fn prove_shielding_pczt_native(params: &ShieldingPcztParams) -> Result<Prove
         &bundle_commitment,
     )?;
 
-    let is_ironwood = branch_id == TESTNET_NU7_BRANCH_ID;
-    let (bundle, _comm) = build_and_prove_shielding_bundle(
-        &recip_bytes,
+    let bundle = prove_and_authorize_unauth_bundle(
+        unauth_bundle,
         params.payout_value_zats,
-        memo_bytes.as_deref(),
         &sighash_shielded,
-        params.anchor_hex.as_deref(),
+        bundle_anchor_hex,
         is_ironwood,
     )?;
 
@@ -350,12 +404,19 @@ pub fn finalize_shielding_transaction_native(
     bundle: &ShieldingOrchardBundle,
     escrow_private_key_hex: &str,
 ) -> Result<ShieldingFinalizeResult, String> {
+    let branch_id = resolve_consensus_branch_id(&params.network, params.consensus_branch_id);
+    let is_ironwood = is_post_nu6_3_ironwood(branch_id);
+
     // Anti-tamper invariant checks
     if bundle.actions.len() < 2 {
         return Err("Invalid bundle: minimum 2 actions required".to_string());
     }
-    if bundle.flags != 0x02 && bundle.flags != 0x01 {
-        return Err("Invalid bundle: outputs must be enabled (flags must have bit 1 set: 0x02)".to_string());
+    let expected_flags: u8 = if is_ironwood { 0x06 } else { 0x02 };
+    if bundle.flags != expected_flags && bundle.flags != 0x02 && bundle.flags != 0x01 {
+        return Err(format!(
+            "Invalid bundle: outputs must be enabled (expected flags 0x{:02x}, got 0x{:02x})",
+            expected_flags, bundle.flags
+        ));
     }
     if bundle.value_balance_zats != -(params.payout_value_zats as i64) {
         return Err(format!(
@@ -364,7 +425,15 @@ pub fn finalize_shielding_transaction_native(
             bundle.value_balance_zats
         ));
     }
-    if bundle.anchor_hex != EMPTY_TREE_ANCHOR_HEX {
+    if is_ironwood {
+        let expected_anchor = params
+            .anchor_hex
+            .as_deref()
+            .ok_or_else(|| "Live anchorHex is required for Ironwood (V6) finalization".to_string())?;
+        if bundle.anchor_hex.to_lowercase() != expected_anchor.to_lowercase() {
+            return Err("Invalid anchor: does not match expected live Ironwood anchor".to_string());
+        }
+    } else if bundle.anchor_hex != EMPTY_TREE_ANCHOR_HEX {
         return Err("Invalid anchor: must be empty tree root".to_string());
     }
 
@@ -383,45 +452,16 @@ pub fn finalize_shielding_transaction_native(
     };
     let script_pubkey = p2pkh_script(&my_hash160);
 
-    let branch_id = resolve_consensus_branch_id(&params.network, params.consensus_branch_id);
+    // Validate recipient address format (anti-tamper guard)
+    let _ = parse_recipient_orchard_bytes(&params.recipient_raw_orchard_hex)?;
 
-    // Compute bundle commitment from client bundle actions
-    let recip_bytes = parse_recipient_orchard_bytes(&params.recipient_raw_orchard_hex)?;
-    let anchor = Anchor::empty_tree();
-    let bundle_version = BundleVersion::orchard_v2();
-    let flags = Flags::SPENDS_DISABLED;
-    let mut builder = Builder::new(BundleType::DEFAULT, bundle_version, flags, anchor)
-        .map_err(|e| format!("Builder init failed: {:?}", e))?;
+    // Normalize flags to canonical wire byte (0x02 for V5 Orchard, 0x06 for V6 Ironwood)
+    let mut normalized_bundle = bundle.clone();
+    normalized_bundle.flags = expected_flags;
 
-    let memo_bytes = if !params.memo_hex.is_empty() {
-        hex::decode(&params.memo_hex).ok()
-    } else {
-        None
-    };
-    let mut memo = [0u8; 512];
-    if let Some(ref m) = memo_bytes {
-        let len = m.len().min(512);
-        memo[..len].copy_from_slice(&m[..len]);
-    }
-    let note_val = NoteValue::from_raw(params.payout_value_zats);
-    let recipient_addr = Address::from_raw_address_bytes(&recip_bytes)
-        .into_option()
-        .ok_or_else(|| "Invalid recipient address".to_string())?;
-
-    builder
-        .add_output(None, recipient_addr, note_val, memo)
-        .map_err(|e| format!("Add output failed: {:?}", e))?;
-
-    let mut rng = rand::rng();
-    let (unauth_bundle, _meta) = builder
-        .build::<i64>(&mut rng)
-        .map_err(|e| format!("Build unauth bundle failed: {:?}", e))?
-        .ok_or_else(|| "Bundle empty".to_string())?;
-
-    let bundle_commitment: [u8; 32] = unauth_bundle
-        .commitment(TxVersion::V5)
-        .map_err(|e| format!("Commitment failed: {:?}", e))?
-        .into();
+    // Compute bundle commitment DIRECTLY from the client's proven bundle so the transparent
+    // signature and TxID commit to the exact serialized shielded bundle!
+    let bundle_commitment = compute_shielding_bundle_commitment(&normalized_bundle, is_ironwood)?;
 
     let (sighash_transparent, _sighash_shielded, raw_txid) = precompute_shielding_digests(
         &params.transparent_utxo,
@@ -445,10 +485,15 @@ pub fn finalize_shielding_transaction_native(
     script_sig.push(pubkey_bytes.len() as u8);
     script_sig.extend_from_slice(&pubkey_bytes);
 
-    // Serialize full Version 5 transaction
+    // Serialize full Version 5 or Version 6 (Ironwood) transaction
     let mut raw = Vec::new();
-    raw.extend_from_slice(&TX_VERSION_5_HEADER);
-    raw.extend_from_slice(&VERSION_GROUP_ID_V5);
+    if is_ironwood {
+        raw.extend_from_slice(&TX_VERSION_6_HEADER);
+        raw.extend_from_slice(&VERSION_GROUP_ID_V6);
+    } else {
+        raw.extend_from_slice(&TX_VERSION_5_HEADER);
+        raw.extend_from_slice(&VERSION_GROUP_ID_V5);
+    }
     raw.extend_from_slice(&branch_id.to_le_bytes());
     raw.extend_from_slice(&0u32.to_le_bytes()); // lockTime
     raw.extend_from_slice(&params.expiry_height.to_le_bytes());
@@ -470,9 +515,12 @@ pub fn finalize_shielding_transaction_native(
     raw.push(0x00);
     raw.push(0x00);
 
-    // Orchard bundle with canonical 0x02 flag byte (outputs enabled, spends disabled)
-    let mut normalized_bundle = bundle.clone();
-    normalized_bundle.flags = 0x02;
+    // V6 transactions carry an empty Orchard bundle (0 actions) before the Ironwood bundle
+    if is_ironwood {
+        raw.push(0x00);
+    }
+
+    // Orchard / Ironwood bundle with canonical 0x02 flag byte
     let raw_orchard = serialize_v5_orchard_bundle(&normalized_bundle)?;
     raw.extend_from_slice(&raw_orchard);
 

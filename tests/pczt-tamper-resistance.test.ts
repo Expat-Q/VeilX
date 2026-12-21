@@ -4,7 +4,7 @@ process.env.ESCROW_PLATFORM_TRANSPARENT_KEY =
   "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
 import assert from "assert";
-import { zallet, generateValidZcashAddress } from "../src/lib/zcash";
+import { zallet, generateValidZcashAddress, ZCASH_NETWORK } from "../src/lib/zcash";
 import * as authModule from "../src/lib/auth";
 import { NextRequest } from "next/server";
 import crypto from "crypto";
@@ -148,7 +148,7 @@ async function main() {
   const { POST: postPrepare } = await import("../src/app/api/escrow/pczt-prepare/route");
   const { POST: postFinalize } = await import("../src/app/api/escrow/pczt-finalize/route");
 
-  const VALID_MAINNET_ADDR = generateValidZcashAddress("mainnet"); // e.g. t1UYsZVJkLPeMjxEtACvSxfWuNmddpWfxzs
+  const VALID_MAINNET_ADDR = generateValidZcashAddress(ZCASH_NETWORK === "testnet" ? "testnet" : "mainnet");
   const TAMPERED_MALFORMED_ADDR = "0xDeadBeefNotAZcashAddress";
   const TEST_SLUG = "inv_tamper_test_01";
   const INVOICE_AMOUNT_ZEC = 0.5; // 50,000,000 zats

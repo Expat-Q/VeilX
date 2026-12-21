@@ -92,8 +92,8 @@ async function main() {
     const fetchedA = (await dbService.getTipById(tipIdA)) as any;
     const fetchedB = (await dbService.getTipById(tipIdB)) as any;
 
-    assert.strictEqual(fetchedA.status, "CLAIMED");
-    assert.strictEqual(fetchedB.status, "CLAIMED");
+    assert.strictEqual(fetchedA.status, "BROADCASTED");
+    assert.strictEqual(fetchedB.status, "BROADCASTED");
     assert(fetchedA.claimTxid, "Tip A must have a valid claimTxid");
     assert(fetchedB.claimTxid, "Tip B must have a valid claimTxid");
   });

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth";
-import { rateLimit, getClientIp } from "@/lib/rate-limit";
+import { rateLimitDistributed, getClientIp } from "@/lib/rate-limit";
 import {
   getZnsRegistrationQuotes,
   normalizeZnsName,
@@ -12,7 +12,7 @@ export const dynamic = "force-dynamic";
 export async function GET(req: NextRequest) {
   try {
     const ip = getClientIp(req);
-    const rl = rateLimit(`zns_check_${ip}`, { limit: 30, windowMs: 60000 });
+    const rl = await rateLimitDistributed(`zns_check_${ip}`, { limit: 30, windowMs: 60000 });
     if (!rl.success) {
       return NextResponse.json(
         { error: `RATE_LIMIT_EXCEEDED: Too many ZNS lookups. Retry in ${rl.resetSeconds}s.` },

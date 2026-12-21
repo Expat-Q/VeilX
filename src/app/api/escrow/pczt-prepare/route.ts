@@ -132,15 +132,18 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      // Prevent leaking merchant's recipientShieldedUa to unauthenticated callers (DISC-01)
+      // Prevent leaking merchant's recipientShieldedUa to unauthenticated callers (DISC-01 / M01)
       if (!destinationAddress) {
         const authedUser = await getCurrentUser().catch(() => null);
         const isCreator = Boolean(
           authedUser &&
-            ((paylink.creatorXUserId && paylink.creatorXUserId === authedUser.xUserId) ||
-              (paylink.creatorUsername &&
+            ((paylink.creatorUserId && paylink.creatorUserId.toString() === authedUser.userId) ||
+              (paylink.creatorXUserId && paylink.creatorXUserId === authedUser.xUserId) ||
+              (!paylink.creatorUserId &&
+                !paylink.creatorXUserId &&
+                paylink.creatorUsernameSnapshot &&
                 authedUser.xUsername &&
-                paylink.creatorUsername.toLowerCase() === authedUser.xUsername.toLowerCase()))
+                paylink.creatorUsernameSnapshot.toLowerCase() === authedUser.xUsername.toLowerCase()))
         );
         if (!isCreator) {
           return NextResponse.json<PcztPrepareResponse>(
@@ -190,15 +193,18 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      // Prevent leaking requester's recipientShieldedUa to unauthenticated callers (DISC-01)
+      // Prevent leaking requester's recipientShieldedUa to unauthenticated callers (DISC-01 / M01)
       if (!destinationAddress) {
         const authedUser = await getCurrentUser().catch(() => null);
         const isRequester = Boolean(
           authedUser &&
-            ((request.requesterXUserId && request.requesterXUserId === authedUser.xUserId) ||
-              (request.requesterUsername &&
+            ((request.requesterUserId && request.requesterUserId.toString() === authedUser.userId) ||
+              (request.requesterXUserId && request.requesterXUserId === authedUser.xUserId) ||
+              (!request.requesterUserId &&
+                !request.requesterXUserId &&
+                request.requesterUsernameSnapshot &&
                 authedUser.xUsername &&
-                request.requesterUsername.toLowerCase() === authedUser.xUsername.toLowerCase()))
+                request.requesterUsernameSnapshot.toLowerCase() === authedUser.xUsername.toLowerCase()))
         );
         if (!isRequester) {
           return NextResponse.json<PcztPrepareResponse>(
@@ -365,10 +371,11 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 6. Network Height, NU8-aware Consensus Branch ID & Expiry
+    // 6. Network Height, NU8-aware Consensus Branch ID, Live Ironwood Anchor & Expiry
     const chainInfo = await zalletClient.getBlockchainInfo().catch(() => ({ blocks: 3685000 }));
     const expiryHeight = chainInfo.blocks + 50;
     const consensusBranchId = await zalletClient.getActiveConsensusBranchId(chainInfo.blocks);
+    const liveAnchor = await zalletClient.getLiveOrchardAnchor().catch(() => undefined);
 
     // 7. Format 512-byte memo into 1024 hex characters
     const memoBuf = Buffer.alloc(512);
@@ -376,7 +383,6 @@ export async function POST(req: NextRequest) {
     const memoHex = memoBuf.toString("hex");
 
     // 8. Construct ShieldingPcztParams
-    // Empty tree anchor: 64 zeros (Anchor::empty_tree() under ZIP-225 / Orchard spec)
     const pcztParams: ShieldingPcztParams = {
       itemType,
       itemId,
@@ -388,6 +394,7 @@ export async function POST(req: NextRequest) {
       expiryHeight,
       network: ZCASH_NETWORK === "testnet" ? "testnet" : "mainnet",
       consensusBranchId,
+      anchorHex: liveAnchor,
     };
 
     return NextResponse.json<PcztPrepareResponse>({

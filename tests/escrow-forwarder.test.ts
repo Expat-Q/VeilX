@@ -90,10 +90,10 @@ async function main() {
     assert.strictEqual(settled.status, "SETTLING");
     assert.strictEqual(settled.paidTxid, testPaidTxid);
 
-    // Phase 2: Asynchronous settlement / retry auto-forwards net payout to recipient
+    // Phase 2: Broadcast transitions to FORWARD_PENDING at 0-conf (F08), then reconciliation promotes at >=1 conf
     const forwardRes = await dbService.retryForwardRequest(reqId);
     assert(forwardRes, "forwardRes should be defined");
-    assert.strictEqual(forwardRes!.status, "FULFILLED");
+    assert.strictEqual(forwardRes!.status, "FORWARD_PENDING");
     assert(forwardRes!.forwardTxid && forwardRes!.forwardTxid.startsWith("forward_txid_"), "forwardTxid should be recorded");
     
     assert(lastForwardPayout, "sendShieldedPayout should have been invoked");
@@ -131,10 +131,10 @@ async function main() {
     assert.strictEqual(settled.status, "SETTLING");
     assert.strictEqual(settled.paidTxid, testPaidTxid);
 
-    // Phase 2: Asynchronous settlement / retry auto-forwards net payout to creator
+    // Phase 2: Broadcast transitions to FORWARD_PENDING at 0-conf (F08), then reconciliation promotes at >=1 conf
     const forwardRes = await dbService.retryForwardPayLink(paylink.slug);
     assert(forwardRes, "forwardRes should be defined");
-    assert.strictEqual(forwardRes!.status, "PAID");
+    assert.strictEqual(forwardRes!.status, "FORWARD_PENDING");
     assert(forwardRes!.forwardTxid && forwardRes!.forwardTxid.startsWith("forward_txid_"), "forwardTxid should be recorded");
 
     assert(lastForwardPayout, "sendShieldedPayout should have been invoked");

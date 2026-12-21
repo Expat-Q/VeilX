@@ -18,6 +18,16 @@ pub const VERSION_GROUP_ID_V5: [u8; 4] = [0x0A, 0x27, 0xA7, 0x26]; // 0x26A7270A
 pub const TX_VERSION_6_HEADER: [u8; 4] = [0x06, 0x00, 0x00, 0x80]; // v6 + overwintered
 pub const VERSION_GROUP_ID_V6: [u8; 4] = [0x98, 0xB6, 0x84, 0xD8]; // 0xD884B698 LE
 
+/// Returns `true` for consensus branches where NU6.3+ Ironwood (ZIP-229 V6) is active
+/// and legacy V5 Orchard shielding (`valueBalance < 0`) is rejected by consensus.
+pub fn is_post_nu6_3_ironwood(branch_id: u32) -> bool {
+    branch_id == TESTNET_IRONWOOD_BRANCH_ID
+        || branch_id == TESTNET_NU7_BRANCH_ID
+        || branch_id == MAINNET_NU7_BRANCH_ID
+        || branch_id == TESTNET_NU8_BRANCH_ID
+        || branch_id == MAINNET_NU8_BRANCH_ID
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UtxoInput {
     pub txid: String,
@@ -178,7 +188,7 @@ pub fn build_v5_shielding_transaction(
 
     let expiry_height = current_block_height + 50;
     let lock_time = 0u32;
-    let is_ironwood = consensus_branch_id == TESTNET_IRONWOOD_BRANCH_ID;
+    let is_ironwood = is_post_nu6_3_ironwood(consensus_branch_id);
 
     // 1. Header Digest: BLAKE2b-256("ZTxIdHeadersHash", header || version_group || branch_id || lock_time || expiry)
     let mut header_data = Vec::with_capacity(20);
@@ -318,13 +328,19 @@ pub fn build_v5_shielding_transaction(
     sighash_shielded_preimage.extend_from_slice(&bundle_commitment);
     let sighash_shielded = blake2b_personal(&tx_personal, &sighash_shielded_preimage);
 
-    // 7. Prove and authorize Action Bundle
-    let (shielded_bundle, _) = crate::orchard_builder::build_and_prove_shielding_bundle(
-        &recipient_bytes,
+    // 7. Prove and authorize the EXACT same unauthorized bundle whose commitment was hashed into sighash_shielded
+    let bundle_anchor_hex = if is_ironwood {
+        anchor_hex
+            .ok_or_else(|| "Live anchor hex is required for Ironwood shielding transaction".to_string())?
+            .to_string()
+    } else {
+        crate::orchard_builder::EMPTY_TREE_ANCHOR_HEX.to_string()
+    };
+    let shielded_bundle = crate::orchard_builder::prove_and_authorize_unauth_bundle(
+        unauth_bundle,
         payout_zats,
-        memo.map(|s| s.as_bytes()),
         &sighash_shielded,
-        anchor_hex,
+        bundle_anchor_hex,
         is_ironwood,
     )?;
 
@@ -814,5 +830,116 @@ mod tests {
 
         // Anchor: 32 zeros
         assert_eq!(&raw_bytes[cursor..cursor + 32], &[0u8; 32], "Anchor must be empty tree root (32 zeros)");
+    }
+
+    #[test]
+    fn test_v6_ironwood_shielding_consensus_parse_and_txid() {
+        let priv_hex = "0101010101010101010101010101010101010101010101010101010101010101";
+        let utxos = vec![UtxoInput {
+            txid: "11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff".to_string(),
+            vout: 0,
+            amount_zatoshis: 100_000,
+        }];
+
+        let mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+        let acc = crate::orchard_wallet::derive_orchard_account(mnemonic, 0, "mainnet").unwrap();
+        let raw_orchard = hex::decode(&acc.orchard_raw_address_hex).unwrap();
+        let mut raw_arr = [0u8; 43];
+        raw_arr.copy_from_slice(&raw_orchard);
+
+        let pure_orchard_ua = crate::unified_address::encode_unified_address(
+            "mainnet",
+            None,
+            Some(&raw_arr),
+        )
+        .unwrap();
+
+        // Use a valid Pallas Fp anchor (empty tree root is a valid Fp element)
+        let valid_anchor_hex = hex::encode(orchard::tree::Anchor::empty_tree().to_bytes());
+
+        // 1. Direct server-side V6 Ironwood shielding tx (NU7 branch ID, recognized by zcash_primitives 0.31)
+        let tx = build_and_sign_v5_transaction(
+            priv_hex,
+            &utxos,
+            &pure_orchard_ua,
+            90_000,
+            3_685_000,
+            MAINNET_NU7_BRANCH_ID,
+            Some(&valid_anchor_hex),
+        )
+        .expect("V6 Ironwood shielding tx must succeed");
+
+        let raw_bytes = hex::decode(&tx.raw_hex).unwrap();
+        assert_eq!(&raw_bytes[0..4], &TX_VERSION_6_HEADER, "Must serialize V6 header");
+        assert_eq!(&raw_bytes[4..8], &VERSION_GROUP_ID_V6, "Must serialize V6 version group ID");
+
+        // Parse with official zcash_primitives Transaction::read (same parser as Zebra/Zallet)
+        let parsed = zcash_primitives::transaction::Transaction::read(
+            &raw_bytes[..],
+            zcash_protocol::consensus::BranchId::Nu7,
+        )
+        .expect("zcash_primitives must parse our V6 Ironwood tx without error");
+
+        assert_eq!(
+            parsed.txid().to_string(),
+            tx.txid,
+            "Computed TxID must match zcash_primitives canonical V6 TxID byte-for-byte!"
+        );
+        assert!(parsed.orchard_bundle().is_none(), "V6 Ironwood tx must have empty Orchard bundle");
+        assert!(parsed.ironwood_bundle().is_some(), "V6 Ironwood tx must have non-empty Ironwood bundle");
+
+        // 2. Verify MAINNET_NU8_BRANCH_ID also triggers V6 Ironwood
+        assert!(is_post_nu6_3_ironwood(MAINNET_NU8_BRANCH_ID));
+        assert!(is_post_nu6_3_ironwood(TESTNET_NU8_BRANCH_ID));
+        assert!(!is_post_nu6_3_ironwood(MAINNET_NU5_BRANCH_ID));
+
+        // 3. Verify PCZT round-trip (client prove -> server finalize) produces canonical V6 Ironwood tx
+        let signing_key = SigningKey::from_slice(&hex::decode(priv_hex).unwrap()).unwrap();
+        let pubkey_bytes = signing_key.verifying_key().to_sec1_bytes();
+        let mut h160 = [0u8; 20];
+        h160.copy_from_slice(&ripemd::Ripemd160::digest(&Sha256::digest(&pubkey_bytes)));
+        let script_hex = hex::encode(p2pkh_script(&h160));
+
+        let pczt_params = crate::pczt::ShieldingPcztParams {
+            item_type: "tip".to_string(),
+            item_id: "test_tip_v6".to_string(),
+            transparent_utxo: crate::pczt::TransparentUtxoInfo {
+                txid: utxos[0].txid.clone(),
+                vout: 0,
+                amount_zats: 100_000,
+                script_pubkey_hex: script_hex,
+                escrow_address: "".to_string(),
+            },
+            payout_value_zats: 90_000,
+            fee_zats: 10_000,
+            recipient_raw_orchard_hex: acc.orchard_raw_address_hex.clone(),
+            memo_hex: "".to_string(),
+            expiry_height: 3_685_050,
+            network: "mainnet".to_string(),
+            consensus_branch_id: Some(MAINNET_NU7_BRANCH_ID),
+            anchor_hex: Some(valid_anchor_hex),
+        };
+
+        let proved = crate::pczt::prove_shielding_pczt_native(&pczt_params)
+            .expect("PCZT V6 Ironwood proving must succeed");
+        let finalized = crate::pczt::finalize_shielding_transaction_native(
+            &pczt_params,
+            &proved.orchard_action_bundle,
+            priv_hex,
+        )
+        .expect("PCZT V6 Ironwood finalization must succeed");
+
+        let pczt_raw = hex::decode(&finalized.raw_tx_hex).unwrap();
+        let parsed_pczt = zcash_primitives::transaction::Transaction::read(
+            &pczt_raw[..],
+            zcash_protocol::consensus::BranchId::Nu7,
+        )
+        .expect("zcash_primitives must parse PCZT V6 Ironwood tx without error");
+
+        assert_eq!(
+            parsed_pczt.txid().to_string(),
+            finalized.txid_hex,
+            "PCZT finalized TxID must match zcash_primitives canonical V6 TxID byte-for-byte!"
+        );
     }
 }

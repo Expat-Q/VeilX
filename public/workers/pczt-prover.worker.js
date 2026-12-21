@@ -43,7 +43,10 @@ async function prewarmProver() {
   if (proverWarmed) return;
   await initWasm();
   try {
-    if (typeof wasmModule.client_prewarm_prover === 'function') {
+    if (typeof wasmModule.prewarm_shielding_prover === 'function') {
+      wasmModule.prewarm_shielding_prover();
+      proverWarmed = true;
+    } else if (typeof wasmModule.client_prewarm_prover === 'function') {
       wasmModule.client_prewarm_prover();
       proverWarmed = true;
     }
@@ -143,13 +146,14 @@ self.onmessage = async (event) => {
         }
       }
 
-      // Format Orchard action bundle conforming strictly to Contract B
+      // Format Orchard/Ironwood action bundle conforming strictly to Contract B
       let orchardActionBundle;
       const payoutVal = params?.payoutValueZats || 0;
       const emptyAnchor = "00".repeat(32);
+      const bundleData = provedBundle?.orchardActionBundle || provedBundle;
 
-      if (provedBundle && provedBundle.actions && provedBundle.actions.length > 0) {
-        const formattedActions = provedBundle.actions.map((a) => ({
+      if (bundleData && bundleData.actions && bundleData.actions.length > 0) {
+        const formattedActions = bundleData.actions.map((a) => ({
           cv: a.cv || a.cv_net_hex || "00".repeat(32),
           nullifier: a.nullifier || a.nullifier_hex || "00".repeat(32),
           rk: a.rk || a.rk_hex || "00".repeat(32),
@@ -161,13 +165,14 @@ self.onmessage = async (event) => {
 
         orchardActionBundle = {
           actions: formattedActions,
-          flags: provedBundle.flags !== undefined ? (provedBundle.flags === 0x01 ? 0x02 : provedBundle.flags) : 0x02,
-          valueBalanceZats: provedBundle.valueBalanceZats !== undefined
-            ? provedBundle.valueBalanceZats
+          flags: bundleData.flags !== undefined ? (bundleData.flags === 0x01 ? 0x02 : bundleData.flags) : 0x02,
+          valueBalanceZats: bundleData.valueBalanceZats !== undefined
+            ? bundleData.valueBalanceZats
             : -Math.abs(payoutVal),
-          anchorHex: provedBundle.anchorHex || emptyAnchor,
-          proofHex: provedBundle.proofHex || provedBundle.proof_hex || "00".repeat(192),
-          spendAuthSigs: provedBundle.spendAuthSigs || provedBundle.spend_auth_sigs_hex || [],
+          anchorHex: bundleData.anchorHex || params?.anchorHex || emptyAnchor,
+          proofHex: bundleData.proofHex || bundleData.proof_hex || "00".repeat(192),
+          spendAuthSigs: bundleData.spendAuthSigs || bundleData.spend_auth_sigs_hex || [],
+          bindingSigHex: bundleData.bindingSigHex || bundleData.binding_sig_hex || "",
         };
       } else {
         throw new Error(

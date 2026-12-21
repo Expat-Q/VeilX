@@ -131,26 +131,25 @@ async function main() {
     assert.strictEqual(data.success, false);
   });
 
-  // 6. 30-Day Tip Expiration Sweeper
-  await runTest("6. Lifecycle: expireOldTips transitions expired tips to EXPIRED", async () => {
+  // 6. 30-Day Tip Expiration Sweeper (F04: only expires unfunded CREATED tips)
+  await runTest("6. Lifecycle: expireOldTips transitions stale unfunded CREATED tips to EXPIRED", async () => {
     const oldTip = await dbService.createTip({
       recipientXUserId: "expire_target_p2",
       recipientUsername: "expire_target_p2",
       amountZec: 0.25,
     });
     const tipId = (oldTip._id || oldTip.id).toString();
-    await dbService.confirmTipFunding(tipId, `valid_test_expire_p2_${Date.now()}`);
 
-    // Artificially age the tip to 31 days ago
+    // Artificially age the unfunded CREATED tip to 31 days ago
     const thirtyOneDaysAgo = new Date(Date.now() - 31 * 24 * 60 * 60 * 1000);
     const inMem = (await dbService.getTipById(tipId)) as any;
     inMem.expiresAt = thirtyOneDaysAgo;
 
     const expireRes = await dbService.expireOldTips();
-    assert(expireRes.expiredCount >= 1, "At least one tip should be expired");
+    assert(expireRes.expiredCount >= 1, "At least one stale unfunded tip should be expired");
 
     const checked = (await dbService.getTipById(tipId)) as any;
-    assert.strictEqual(checked.status, "EXPIRED", "Stale tip must transition to EXPIRED");
+    assert.strictEqual(checked.status, "EXPIRED", "Stale unfunded tip must transition to EXPIRED");
   });
 
   console.log("\n--------------------------------------------------------------------------");
@@ -160,6 +159,7 @@ async function main() {
   if (passed !== total) {
     process.exit(1);
   }
+  process.exit(0);
 }
 
 main().catch((e) => {

@@ -18,6 +18,7 @@ export interface ShieldingPcztParams {
   expiryHeight: number;
   network: "mainnet" | "testnet";
   consensusBranchId?: number; // Height-aware branch ID (NU7: 0x77190ad9, NU8: 0x42e13092)
+  anchorHex?: string; // Live Ironwood/Orchard Merkle root (64 hex chars) required for V6 Ironwood
 }
 
 export interface OrchardActionItem {
@@ -54,7 +55,6 @@ export interface ProverWorkerProgressOutput {
 export interface ProverWorkerSuccessOutput {
   type: "SUCCESS";
   orchardActionBundle: OrchardActionBundle;
-  pcztSignedHex?: string;
 }
 
 export interface ProverWorkerErrorOutput {

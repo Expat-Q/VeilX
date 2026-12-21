@@ -103,7 +103,6 @@ export async function proveShieldingInWorker(
         resolve({
           type: "SUCCESS",
           orchardActionBundle: data.orchardActionBundle,
-          pcztSignedHex: data.pcztSignedHex,
         });
       } else if (data.type === "ERROR") {
         cleanup();

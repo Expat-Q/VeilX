@@ -243,8 +243,8 @@ export function ViewingKeyCard() {
         </div>
       ) : (
         <div className="space-y-2.5 pt-1">
-          <div className="text-[11px] text-amber-900 bg-amber-50/80 border border-amber-200 rounded-xl px-3 py-2">
-            <strong>Privacy Tip:</strong> Use a dedicated Noir/Zcash account just for VeilX payments (read-only viewing keys cannot be cryptographically revoked once shared).
+          <div className="text-[11px] text-brown-700 bg-butter-50 border border-butter-200 rounded-xl px-3 py-2.5 leading-relaxed">
+            <strong className="text-brown-950">Privacy Tip:</strong> Use a dedicated Noir/Zcash account just for VeilX payments (read-only viewing keys cannot be cryptographically revoked once shared).
           </div>
 
           <div className="flex flex-col gap-2">

@@ -10,9 +10,10 @@
 //! - RedPallas binding signature over the ZIP-244 transaction signature digest
 
 use std::sync::Arc;
+use blake2b_simd::Params as Blake2bParams;
 use lazy_static::lazy_static;
 use orchard::{
-    builder::{Builder, BundleType},
+    builder::{Builder, BundleType, InProgress, Unauthorized, Unproven},
     bundle::{Authorized, Bundle, BundleVersion, Flags, TxVersion},
     circuit::{OrchardCircuitVersion, ProvingKey},
     tree::Anchor,
@@ -80,6 +81,159 @@ pub struct ShieldingOrchardBundle {
     pub spend_auth_sigs: Vec<String>,
     #[serde(rename = "bindingSigHex")]
     pub binding_sig_hex: String,
+}
+
+/// Proves and authorizes an already-constructed unauthorized Orchard/Ironwood bundle
+/// so that the Halo 2 proof and RedPallas binding signature bind to the EXACT same
+/// bundle commitment used to compute `sighash_bytes`.
+pub fn prove_and_authorize_unauth_bundle(
+    unauth_bundle: Bundle<InProgress<Unproven, Unauthorized>, i64>,
+    payout_zatoshis: u64,
+    sighash_bytes: &[u8; 32],
+    bundle_anchor_hex: String,
+    is_ironwood: bool,
+) -> Result<ShieldingOrchardBundle, String> {
+    let mut rng = rand::rng();
+
+    if unauth_bundle.actions().len() < 2 {
+        return Err(format!(
+            "Orchard bundle invariant violated: expected at least 2 actions, found {}",
+            unauth_bundle.actions().len()
+        ));
+    }
+
+    let pk = if is_ironwood {
+        &*crate::orchard_wallet::ORCHARD_PROVING_KEY
+    } else {
+        &*V5_PROVING_KEY
+    };
+
+    // Create Halo 2 Zero-Knowledge Proof
+    let proven_bundle = unauth_bundle
+        .create_proof(pk, &mut rng)
+        .map_err(|e| format!("Halo 2 proof creation failed: {:?}", e))?;
+
+    // Apply RedPallas binding signature over sighash. Since spends are disabled, signing_keys is empty.
+    let authorized_bundle: Bundle<Authorized, i64> = proven_bundle
+        .apply_signatures(&mut rng, *sighash_bytes, &[])
+        .map_err(|e| format!("Failed to sign Orchard binding signature: {:?}", e))?;
+
+    let actions: Vec<ShieldingAction> = authorized_bundle
+        .actions()
+        .iter()
+        .map(|a| ShieldingAction {
+            cv: hex::encode(a.cv_net().to_bytes()),
+            nullifier: hex::encode(a.nullifier().to_bytes()),
+            rk: hex::encode(<[u8; 32]>::from(a.rk())),
+            cmx: hex::encode(a.cmx().to_bytes()),
+            ephemeral_key: hex::encode(a.encrypted_note().epk_bytes),
+            enc_ciphertext: hex::encode(&a.encrypted_note().enc_ciphertext.0[..]),
+            out_ciphertext: hex::encode(&a.encrypted_note().out_ciphertext[..]),
+        })
+        .collect();
+
+    let proof_bytes = authorized_bundle.authorization().proof().as_ref();
+    let binding_sig_bytes = <[u8; 64]>::from(authorized_bundle.authorization().binding_signature());
+
+    let spend_auth_sigs: Vec<String> = authorized_bundle
+        .actions()
+        .iter()
+        .map(|a| hex::encode(<[u8; 64]>::from(a.authorization())))
+        .collect();
+
+    Ok(ShieldingOrchardBundle {
+        actions,
+        // Use the exact canonical wire flag byte from the orchard crate:
+        // V5 Orchard SPENDS_DISABLED = 0x02; V6 Ironwood SPENDS_DISABLED = 0x06 (includes FLAG_V6_CROSS_ADDRESS_ENABLED).
+        flags: authorized_bundle.flag_byte(),
+        value_balance_zats: -(payout_zatoshis as i64),
+        anchor_hex: bundle_anchor_hex,
+        proof_hex: hex::encode(proof_bytes),
+        spend_auth_sigs,
+        binding_sig_hex: hex::encode(binding_sig_bytes),
+    })
+}
+
+/// Computes the exact ZIP-244 (V5 Orchard) or ZIP-229 (V6 Ironwood) bundle txid commitment
+/// directly from a serialized `ShieldingOrchardBundle`.
+/// Matches `orchard::bundle::commitments::hash_bundle_txid_data` byte-for-byte.
+pub fn compute_shielding_bundle_commitment(
+    bundle: &ShieldingOrchardBundle,
+    is_ironwood: bool,
+) -> Result<[u8; 32], String> {
+    let (p_bundle, p_compact, p_memos, p_noncompact): (&[u8; 16], &[u8; 16], &[u8; 16], &[u8; 16]) =
+        if is_ironwood {
+            (
+                b"ZTxIdIronwd_H_v6",
+                b"ZTxIdIrnActCH_v6",
+                b"ZTxIdIrnActMH_v6",
+                b"ZTxIdIrnActNH_v6",
+            )
+        } else {
+            (
+                b"ZTxIdOrchardHash",
+                b"ZTxIdOrcActCHash",
+                b"ZTxIdOrcActMHash",
+                b"ZTxIdOrcActNHash",
+            )
+        };
+
+    let mut h = Blake2bParams::new().hash_length(32).personal(p_bundle).to_state();
+    let mut ch = Blake2bParams::new().hash_length(32).personal(p_compact).to_state();
+    let mut mh = Blake2bParams::new().hash_length(32).personal(p_memos).to_state();
+    let mut nh = Blake2bParams::new().hash_length(32).personal(p_noncompact).to_state();
+
+    for act in &bundle.actions {
+        let cv = hex::decode(&act.cv).map_err(|e| format!("Invalid cv hex: {}", e))?;
+        let nf = hex::decode(&act.nullifier).map_err(|e| format!("Invalid nullifier hex: {}", e))?;
+        let rk = hex::decode(&act.rk).map_err(|e| format!("Invalid rk hex: {}", e))?;
+        let cmx = hex::decode(&act.cmx).map_err(|e| format!("Invalid cmx hex: {}", e))?;
+        let epk = hex::decode(&act.ephemeral_key).map_err(|e| format!("Invalid ephemeralKey hex: {}", e))?;
+        let enc = hex::decode(&act.enc_ciphertext).map_err(|e| format!("Invalid encCiphertext hex: {}", e))?;
+        let out = hex::decode(&act.out_ciphertext).map_err(|e| format!("Invalid outCiphertext hex: {}", e))?;
+
+        if cv.len() != 32 || nf.len() != 32 || rk.len() != 32 || cmx.len() != 32 || epk.len() != 32 {
+            return Err("Action element must be 32 bytes".to_string());
+        }
+        if enc.len() != 580 {
+            return Err(format!("encCiphertext must be 580 bytes, got {}", enc.len()));
+        }
+        if out.len() != 80 {
+            return Err(format!("outCiphertext must be 80 bytes, got {}", out.len()));
+        }
+
+        ch.update(&nf);
+        ch.update(&cmx);
+        ch.update(&epk);
+        ch.update(&enc[..52]);
+
+        mh.update(&enc[52..564]);
+
+        nh.update(&cv);
+        nh.update(&rk);
+        nh.update(&enc[564..]);
+        nh.update(&out);
+    }
+
+    h.update(ch.finalize().as_bytes());
+    h.update(mh.finalize().as_bytes());
+    h.update(nh.finalize().as_bytes());
+    h.update(&[bundle.flags]);
+    h.update(&bundle.value_balance_zats.to_le_bytes());
+    if !is_ironwood {
+        // V5 Orchard includes anchor in txid digest; V6 Ironwood moves anchor to authorizing digest.
+        let anchor_bytes = hex::decode(&bundle.anchor_hex)
+            .map_err(|e| format!("Invalid anchor hex: {}", e))?;
+        if anchor_bytes.len() != 32 {
+            return Err("Anchor must be 32 bytes".to_string());
+        }
+        h.update(&anchor_bytes);
+    }
+
+    let digest = h.finalize();
+    let mut out = [0u8; 32];
+    out.copy_from_slice(digest.as_bytes());
+    Ok(out)
 }
 
 /// Builds, proves with Halo 2, and authorizes a shielding Orchard or Ironwood bundle.
@@ -202,9 +356,8 @@ pub fn build_and_prove_shielding_bundle(
 
     let bundle = ShieldingOrchardBundle {
         actions,
-        // In accordance with ZIP-225 Section 7.1: bit 0 = enableSpends, bit 1 = enableOutputs.
-        // For pure shielding (t -> z), spends are disabled and outputs are enabled: 0b00000010 = 0x02
-        flags: 0x02,
+        // Use the exact canonical wire flag byte from the orchard crate (0x02 for V5 Orchard, 0x06 for V6 Ironwood)
+        flags: authorized_bundle.flag_byte(),
         value_balance_zats: -(payout_zatoshis as i64),
         anchor_hex: bundle_anchor_hex,
         proof_hex: hex::encode(proof_bytes),

@@ -120,9 +120,12 @@ async function verifyEscrowUtxoUnspent(
   }
 }
 
+const tipConfirmCheckCooldown = new Map<string, number>();
+const TIP_CONFIRM_CHECK_INTERVAL_MS = 10_000;
+
 export const dbService = {
   // --- TIPS ---
-  async getTips(username?: string, userId?: string, includeUnfunded = false) {
+  async getTips(username?: string, userId?: string, includeUnfunded = false, xUserId?: string) {
     try {
       await connectToDatabase();
 
@@ -131,41 +134,104 @@ export const dbService = {
 
       const filter: any = {};
       if (!includeUnfunded) {
-        filter.status = { $in: ["FUNDING_DETECTED", "FUNDED", "CLAIMING", "CLAIMED", "PENDING_VERIFICATION"] };
-      }
-      if (userId || username) {
-        const clean = username ? username.replace("@", "").trim() : "";
-        const handleRegex = clean ? new RegExp(`^${clean.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i") : null;
-        filter.$or = [
-          ...(userId ? [{ senderUserId: userId }] : []),
-          ...(handleRegex ? [
-            { recipientUsernameSnapshot: handleRegex },
-            { senderUsernameSnapshot: handleRegex },
-          ] : []),
+        filter.$and = [
+          {
+            $or: [
+              { status: { $in: ["FUNDING_DETECTED", "FUNDED", "CLAIMING", "BROADCASTED", "CONFIRMING", "CLAIMED", "PENDING_VERIFICATION"] } },
+              // F04: Legacy EXPIRED tips that were actually funded remain visible & claimable by their recipient
+              { status: "EXPIRED", fundingTxid: { $exists: true, $ne: null } },
+            ],
+          },
         ];
       }
-      const tips = await Tip.find(filter).sort({ createdAt: -1 }).limit(50).lean();
-      if (tips && tips.length > 0) {
-        for (let i = 0; i < tips.length; i++) {
-          const t = tips[i];
-          if (t.status === "FUNDING_DETECTED") {
-            let hasConfirmed = false;
-            if (t.fundingTxid) {
-              try {
-                const rawTx = await zallet.call<any>("getrawtransaction", [t.fundingTxid, 1]);
-                if (rawTx?.confirmations && rawTx.confirmations >= 1) {
-                  hasConfirmed = true;
-                }
-              } catch {}
-            }
-            if (hasConfirmed) {
-              await Tip.findByIdAndUpdate(t._id, { $set: { status: "FUNDED", updatedAt: new Date() } }).catch(() => {});
-              t.status = "FUNDED";
-            }
+      if (userId || xUserId || username) {
+        const clean = username ? username.replace("@", "").trim() : "";
+        const handleRegex = clean ? new RegExp(`^${clean.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i") : null;
+        // M02: Match by immutable xUserId / userId. Only fall back to mutable handle regex for legacy records lacking numeric recipientXUserId.
+        const orClauses: any[] = [];
+        if (userId) orClauses.push({ senderUserId: userId });
+        if (xUserId && /^\d+$/.test(xUserId)) {
+          orClauses.push({ recipientXUserId: xUserId });
+        }
+        if (handleRegex) {
+          orClauses.push({
+            recipientUsernameSnapshot: handleRegex,
+            recipientXUserId: { $not: /^\d+$/ },
+          });
+          if (!userId) {
+            orClauses.push({ senderUsernameSnapshot: handleRegex });
+          }
+        }
+        if (orClauses.length > 0) {
+          if (filter.$and) {
+            filter.$and.push({ $or: orClauses });
+          } else {
+            filter.$or = orClauses;
           }
         }
       }
-      return tips || [];
+      const tips = await Tip.find(filter).sort({ createdAt: -1 }).limit(50).lean();
+      if (tips && tips.length > 0) {
+        const now = Date.now();
+        for (let i = 0; i < tips.length; i++) {
+          const t: any = tips[i];
+          const tipKey = String(t._id || t.id || i);
+          const lastCheck = tipConfirmCheckCooldown.get(tipKey) || 0;
+
+          if (t.status === "FUNDING_DETECTED" && t.fundingTxid && now - lastCheck >= TIP_CONFIRM_CHECK_INTERVAL_MS) {
+            tipConfirmCheckCooldown.set(tipKey, now);
+            try {
+              const rawTx = await zallet.call<any>("getrawtransaction", [t.fundingTxid, 1]);
+              if (rawTx?.confirmations && rawTx.confirmations >= 1) {
+                await Tip.findByIdAndUpdate(t._id, {
+                  $set: { status: "FUNDED", confirmations: rawTx.confirmations, updatedAt: new Date() },
+                }).catch(() => {});
+                t.status = "FUNDED";
+                t.confirmations = rawTx.confirmations;
+              }
+            } catch {}
+          } else if (
+            (t.status === "BROADCASTED" || t.status === "CONFIRMING") &&
+            t.claimTxid &&
+            now - lastCheck >= TIP_CONFIRM_CHECK_INTERVAL_MS
+          ) {
+            // On-demand confirmation promotion (F08): promote BROADCASTED -> CLAIMED as soon as >=1 conf is observed
+            tipConfirmCheckCooldown.set(tipKey, now);
+            try {
+              const rawTx = await zallet.call<any>("getrawtransaction", [t.claimTxid, 1]);
+              if (rawTx?.confirmations && rawTx.confirmations >= 1) {
+                const claimedAt = new Date();
+                await Tip.findByIdAndUpdate(t._id, {
+                  $set: {
+                    status: "CLAIMED",
+                    claimedAt,
+                    confirmations: rawTx.confirmations,
+                    updatedAt: claimedAt,
+                  },
+                }).catch(() => {});
+                t.status = "CLAIMED";
+                t.claimedAt = claimedAt;
+                t.confirmations = rawTx.confirmations;
+              }
+            } catch {}
+          }
+        }
+      }
+
+      // Redact sender metadata on anonymous tips for anyone other than the sender themselves
+      const sanitizedTips = (tips || []).map((t: any) => {
+        if (t.isAnonymous) {
+          const isViewerSender = Boolean(userId && t.senderUserId && String(t.senderUserId) === String(userId));
+          if (!isViewerSender) {
+            const copy = { ...t };
+            delete copy.senderUserId;
+            delete copy.senderUsernameSnapshot;
+            return copy;
+          }
+        }
+        return t;
+      });
+      return sanitizedTips;
     } catch (e) {
       if (IS_PRODUCTION) {
         throw new Error("Database connection error while retrieving tips.");
@@ -442,42 +508,25 @@ export const dbService = {
         throw new Error("TIP_ALREADY_CLAIMED: This tip has already been claimed and paid out.");
       }
 
-      if (tip.status === "EXPIRED" || (tip.expiresAt && Date.now() > new Date(tip.expiresAt).getTime())) {
-        throw new Error("TIP_EXPIRED: The 30-day claim window for this tip has expired. Unclaimed funds cannot be claimed.");
+      if (tip.status === "BROADCASTED" || tip.status === "CONFIRMING") {
+        throw new Error("TIP_CLAIM_IN_PROGRESS: Payout transaction has been broadcast and is awaiting on-chain confirmation.");
+      }
+
+      // F04: Funded tips are never locked out past 30 days. Only unfunded EXPIRED tips cannot be claimed.
+      if (tip.status === "EXPIRED" && !tip.fundingTxid) {
+        throw new Error("TIP_EXPIRED: This unfunded tip has expired and cannot be claimed.");
       }
 
       if (tip.status === "CLAIMING" || tip.status === "PENDING_VERIFICATION") {
-        const CLAIM_GRACE_PERIOD_MS = 90 * 1000;
-        const lockedAt = tip.payoutSubmittedAt
-          ? new Date(tip.payoutSubmittedAt).getTime()
-          : (tip.updatedAt ? new Date(tip.updatedAt).getTime() : 0);
-        const isStale = !tip.payoutOpid && !tip.claimTxid && (Date.now() - lockedAt > CLAIM_GRACE_PERIOD_MS);
-
-        if (isStale) {
-          const utxoState = await verifyEscrowUtxoUnspent(tipId, tip);
-          if (utxoState === "UNSPENT") {
-            const healed = await Tip.findOneAndUpdate(
-              {
-                _id: tipId,
-                status: { $in: ["CLAIMING", "PENDING_VERIFICATION"] },
-                payoutOpid: { $exists: false },
-                claimTxid: { $exists: false },
-              },
-              { $set: { status: "FUNDED", claimLockId: undefined, payoutError: undefined } },
-              { new: true }
-            );
-            if (healed) tip = healed;
-          } else {
-            throw new Error(
-              "TIP_CLAIM_IN_PROGRESS: Previous payout attempt could not be confirmed unspent on-chain. Refusing unsafe lock release."
-            );
-          }
-        } else {
-          throw new Error("TIP_CLAIM_IN_PROGRESS: A claim for this tip is currently being processed or pending verification.");
-        }
+        // F01 / F03 Fail-Closed: Never release a claim lock inline on a short 90s timeout.
+        // Uncertain claims stay locked until /api/cron/reconcile verifies UTXO unspent via gettxout past grace window.
+        throw new Error(
+          "TIP_CLAIM_IN_PROGRESS: A claim for this tip is currently being processed or awaiting on-chain verification."
+        );
       }
 
-      if (tip.status !== "FUNDED") {
+      const isClaimableStatus = tip.status === "FUNDED" || (tip.status === "EXPIRED" && Boolean(tip.fundingTxid));
+      if (!isClaimableStatus) {
         throw new Error(`TIP_NOT_FUNDED: Tip cannot be claimed because its current status is '${tip.status}'.`);
       }
 
@@ -491,9 +540,15 @@ export const dbService = {
         throw new Error(`AMOUNT_TOO_SMALL: Tip amount (${tip.amountZec} ZEC) must exceed the mining fee of ${MINING_FEE_ZEC} ZEC.`);
       }
 
-      // Atomic Lock: transition status from FUNDED -> CLAIMING with claimLockId
+      // Atomic Lock: transition status from FUNDED (or legacy funded EXPIRED) -> CLAIMING with claimLockId
       const lockedTip = await Tip.findOneAndUpdate(
-        { _id: tipId, status: "FUNDED" },
+        {
+          _id: tipId,
+          $or: [
+            { status: "FUNDED" },
+            { status: "EXPIRED", fundingTxid: { $exists: true, $ne: null } },
+          ],
+        },
         {
           $set: {
             status: "CLAIMING",
@@ -533,15 +588,20 @@ export const dbService = {
         throw new Error("TIP_ALREADY_CLAIMED: This tip has already been claimed.");
       }
 
-      if (inMemTip.status === "EXPIRED" || (inMemTip.expiresAt && Date.now() > new Date(inMemTip.expiresAt).getTime())) {
-        throw new Error("TIP_EXPIRED: The 30-day claim window for this tip has expired. Unclaimed funds cannot be claimed.");
+      if (inMemTip.status === "BROADCASTED" || inMemTip.status === "CONFIRMING") {
+        throw new Error("TIP_CLAIM_IN_PROGRESS: Payout transaction has been broadcast and is awaiting on-chain confirmation.");
+      }
+
+      if (inMemTip.status === "EXPIRED" && !inMemTip.fundingTxid) {
+        throw new Error("TIP_EXPIRED: This unfunded tip has expired and cannot be claimed.");
       }
 
       if (inMemTip.status === "CLAIMING" || inMemTip.status === "PENDING_VERIFICATION") {
         throw new Error("TIP_CLAIM_IN_PROGRESS: A claim for this tip is currently being processed or pending verification.");
       }
 
-      if (inMemTip.status !== "FUNDED") {
+      const isMemClaimable = inMemTip.status === "FUNDED" || (inMemTip.status === "EXPIRED" && Boolean(inMemTip.fundingTxid));
+      if (!isMemClaimable) {
         throw new Error(`TIP_NOT_FUNDED: Tip cannot be claimed because its current status is '${inMemTip.status}'.`);
       }
 
@@ -602,52 +662,82 @@ export const dbService = {
 
       const payoutTxid = payoutResult.txid!;
 
-      // Finalize State to CLAIMED
+      // F08 Finality: Record BROADCASTED at 0 confirmations; /api/cron/reconcile promotes to CLAIMED once confirmations >= 1.
       if (isMongo) {
-        const finalized = await Tip.findByIdAndUpdate(
+        const broadcasted = await Tip.findByIdAndUpdate(
           tipId,
           {
             $set: {
-              status: "CLAIMED",
+              status: "BROADCASTED",
               recipientShieldedAddress,
               claimTxid: payoutTxid,
-              claimedAt: new Date(),
+              payoutSubmittedAt: new Date(),
             },
           },
           { new: true }
         ).lean();
 
         memoryStore.usedTxids.add(payoutTxid);
-        return { success: true, tip: finalized, claimTxid: payoutTxid };
+        return { success: true, status: "BROADCASTED", tip: broadcasted, claimTxid: payoutTxid };
       } else {
         const inMemIndex = memoryStore.tips.findIndex((t) => t._id === tipId || t.id === tipId);
-        memoryStore.tips[inMemIndex].status = "CLAIMED";
+        memoryStore.tips[inMemIndex].status = "BROADCASTED";
         memoryStore.tips[inMemIndex].recipientShieldedAddress = recipientShieldedAddress;
         memoryStore.tips[inMemIndex].claimTxid = payoutTxid;
-        memoryStore.tips[inMemIndex].claimedAt = new Date();
+        memoryStore.tips[inMemIndex].payoutSubmittedAt = new Date();
         memoryStore.usedTxids.add(payoutTxid);
 
-        return { success: true, tip: memoryStore.tips[inMemIndex], claimTxid: payoutTxid };
+        return { success: true, status: "BROADCASTED", tip: memoryStore.tips[inMemIndex], claimTxid: payoutTxid };
       }
     } catch (payoutError: any) {
-      // Safe Handling on Payout Error:
+      const errMsg = String(payoutError?.message || "Payout dispatch error");
+      // Deterministic node rejections (-25/-26 consensus/mempool validation) or pre-broadcast
+      // validation errors guarantee the tx was never accepted; roll back to FUNDED so the
+      // recipient can retry immediately instead of stranding in PENDING_VERIFICATION for 10m.
+      // Network/timeout/unknown errors stay fail-closed in PENDING_VERIFICATION (F03).
+      const isDeterministicRejection =
+        /RPC Error \(-25\)|RPC Error \(-26\)|did not pass consensus validation|INVALID_RECIPIENT_ADDRESS|ESCROW_WALLET_MISCONFIGURED|Insufficient input|No UTXO inputs provided|Anchor must be 32 bytes|Live anchor hex is required/i.test(
+          errMsg
+        );
+
+      if (isDeterministicRejection) {
+        if (isMongo) {
+          await Tip.findByIdAndUpdate(tipId, {
+            $set: {
+              status: "FUNDED",
+              payoutError: errMsg,
+            },
+            $unset: { claimLockId: 1 },
+          });
+        } else {
+          const inMemIndex = memoryStore.tips.findIndex((t) => t._id === tipId || t.id === tipId);
+          if (inMemIndex !== -1) {
+            memoryStore.tips[inMemIndex].status = "FUNDED";
+            memoryStore.tips[inMemIndex].claimLockId = undefined;
+            memoryStore.tips[inMemIndex].payoutError = errMsg;
+          }
+        }
+        throw new Error(`PAYOUT_REJECTED: ${errMsg}`);
+      }
+
+      // Safe Handling on Uncertain Payout Error:
       // Mark as PENDING_VERIFICATION with error message to prevent blind double-payouts
       if (isMongo) {
         await Tip.findByIdAndUpdate(tipId, {
           $set: {
             status: "PENDING_VERIFICATION",
-            payoutError: payoutError.message || "Payout dispatch error",
+            payoutError: errMsg,
           },
         });
       } else {
         const inMemIndex = memoryStore.tips.findIndex((t) => t._id === tipId || t.id === tipId);
         if (inMemIndex !== -1) {
           memoryStore.tips[inMemIndex].status = "PENDING_VERIFICATION";
-          memoryStore.tips[inMemIndex].payoutError = payoutError.message || "Payout dispatch error";
+          memoryStore.tips[inMemIndex].payoutError = errMsg;
         }
       }
 
-      throw new Error(`PAYOUT_DISPATCH_UNCERTAIN: ${payoutError.message || "Transaction outcome is uncertain. Tip marked PENDING_VERIFICATION for safety."}`);
+      throw new Error(`PAYOUT_DISPATCH_UNCERTAIN: ${errMsg || "Transaction outcome is uncertain. Tip marked PENDING_VERIFICATION for safety."}`);
     }
   },
 
@@ -663,8 +753,8 @@ export const dbService = {
   }) {
     const { claimantXUserId, recipientShieldedAddress } = params;
 
-    // Verify circuit breaker before any operations
-    checkPayoutCircuitBreaker();
+    // Verify shared MongoDB circuit breaker before any batch operations (F15)
+    await checkPayoutCircuitBreakerDistributed();
 
     if (!validateZcashAddress(recipientShieldedAddress)) {
       throw new Error("INVALID_RECIPIENT_ADDRESS: Provided address is not a valid Zcash shielded or transparent address.");
@@ -771,7 +861,12 @@ export const dbService = {
   async reconcileTipClaim(tipId: string) {
     const tip = await this.getTipById(tipId);
     if (!tip) throw new Error("TIP_NOT_FOUND");
-    if (tip.status !== "CLAIMING" && tip.status !== "PENDING_VERIFICATION") {
+    if (
+      tip.status !== "CLAIMING" &&
+      tip.status !== "PENDING_VERIFICATION" &&
+      tip.status !== "BROADCASTED" &&
+      tip.status !== "CONFIRMING"
+    ) {
       return { status: tip.status, tip };
     }
 
@@ -782,6 +877,37 @@ export const dbService = {
     } catch (e) {
       if (IS_PRODUCTION) {
         throw new Error("DATABASE_UNAVAILABLE");
+      }
+    }
+
+    // F08 Finality: Promote BROADCASTED / CONFIRMING tip to CLAIMED only after >= 1 on-chain confirmation.
+    if ((tip.status === "BROADCASTED" || tip.status === "CONFIRMING") && tip.claimTxid) {
+      try {
+        const rawTx = await zallet.call<any>("getrawtransaction", [tip.claimTxid, 1]);
+        const confs = Number(rawTx?.confirmations || 0);
+        if (confs >= 1) {
+          if (isMongo) {
+            const updated = await Tip.findByIdAndUpdate(
+              tipId,
+              { $set: { status: "CLAIMED", claimedAt: new Date() } },
+              { new: true }
+            ).lean();
+            return { status: "CLAIMED", claimTxid: tip.claimTxid, confirmations: confs, tip: updated };
+          } else {
+            const inMemIndex = memoryStore.tips.findIndex((t) => t._id === tipId || t.id === tipId);
+            if (inMemIndex !== -1) {
+              memoryStore.tips[inMemIndex].status = "CLAIMED";
+              memoryStore.tips[inMemIndex].claimedAt = new Date();
+              return { status: "CLAIMED", claimTxid: tip.claimTxid, confirmations: confs, tip: memoryStore.tips[inMemIndex] };
+            }
+          }
+        }
+        if (tip.status === "BROADCASTED" && isMongo) {
+          await Tip.findByIdAndUpdate(tipId, { $set: { status: "CONFIRMING" } });
+        }
+        return { status: "CONFIRMING", claimTxid: tip.claimTxid, confirmations: confs, tip };
+      } catch {
+        return { status: tip.status, claimTxid: tip.claimTxid, message: "Awaiting blockchain confirmation", tip };
       }
     }
 
@@ -828,15 +954,16 @@ export const dbService = {
         }
       }
     } else {
-      // If no payoutOpid was recorded yet, check if claim is still in-flight within proof generation grace period (5 mins)
-      const CLAIM_GRACE_PERIOD_MS = 90 * 1000;
+      // F01 / F03 Fail-Closed: Require a full 10-minute grace window AND live gettxout verification
+      // before unlocking an uncertain claim with no recorded opid or txid.
+      const CLAIM_GRACE_PERIOD_MS = 10 * 60 * 1000;
       const lockedAt = tip.payoutSubmittedAt
         ? new Date(tip.payoutSubmittedAt).getTime()
         : (tip.updatedAt ? new Date(tip.updatedAt).getTime() : 0);
       const isStale = (Date.now() - lockedAt) > CLAIM_GRACE_PERIOD_MS;
 
       if (!isStale) {
-        return { status: tip.status, message: "Claim still in-flight within proof generation grace period", tip };
+        return { status: tip.status, message: "Claim still within fail-closed verification grace period", tip };
       }
 
       // Only roll back to FUNDED if on-chain RPC positively confirms the escrow UTXO is still unspent
@@ -889,7 +1016,7 @@ export const dbService = {
       await connectToDatabase();
       isMongo = true;
       pendingTips = await Tip.find({
-        status: { $in: ["CLAIMING", "PENDING_VERIFICATION", "FUNDING_DETECTED"] },
+        status: { $in: ["CLAIMING", "PENDING_VERIFICATION", "BROADCASTED", "CONFIRMING", "FUNDING_DETECTED"] },
       }).limit(50).lean();
     } catch (e) {
       if (IS_PRODUCTION) {
@@ -899,7 +1026,12 @@ export const dbService = {
 
     if (!isMongo) {
       pendingTips = memoryStore.tips.filter(
-        (t) => t.status === "CLAIMING" || t.status === "PENDING_VERIFICATION" || t.status === "FUNDING_DETECTED"
+        (t) =>
+          t.status === "CLAIMING" ||
+          t.status === "PENDING_VERIFICATION" ||
+          t.status === "BROADCASTED" ||
+          t.status === "CONFIRMING" ||
+          t.status === "FUNDING_DETECTED"
       );
     }
 
@@ -1392,70 +1524,24 @@ export const dbService = {
     }
 
     if (isMongo) {
-      // 1. Recover Tips stuck in CLAIMING without active broadcast opid or txid
-      const tipRes = await Tip.updateMany(
-        {
-          status: "CLAIMING",
-          payoutOpid: { $exists: false },
-          claimTxid: { $exists: false },
-          $or: [
-            { claimAttemptAt: { $lt: thresholdDate } },
-            { payoutSubmittedAt: { $lt: thresholdDate } },
-            { updatedAt: { $lt: thresholdDate } },
-          ],
-        },
-        {
-          $set: {
-            status: "FUNDED",
-            claimLockId: undefined,
-            payoutError: "Claim attempt timed out (auto-recovered)",
-            updatedAt: new Date(),
-          },
-        }
-      );
-      recoveredTips = tipRes.modifiedCount;
+      // F03 Fail-Closed: Never blindly bulk-unlock CLAIMING or FORWARD_PENDING records on a timer.
+      // Delegate stale tip recovery to reconcileTipClaim (verifies live UTXO state via gettxout).
+      const staleTips = await Tip.find({
+        status: { $in: ["CLAIMING", "PENDING_VERIFICATION"] },
+        payoutOpid: { $exists: false },
+        claimTxid: { $exists: false },
+        $or: [
+          { claimAttemptAt: { $lt: thresholdDate } },
+          { payoutSubmittedAt: { $lt: thresholdDate } },
+        ],
+      })
+        .limit(25)
+        .lean();
 
-      // 2. Recover PayLinks stuck in FORWARD_PENDING without forwardTxid or forwardOpid
-      const paylinkRes = await PaymentLink.updateMany(
-        {
-          status: "FORWARD_PENDING",
-          forwardTxid: { $exists: false },
-          forwardOpid: { $exists: false },
-          $or: [
-            { forwardAttemptAt: { $lt: thresholdDate } },
-            { updatedAt: { $lt: thresholdDate } },
-          ],
-        },
-        {
-          $set: {
-            status: "PAID",
-            payoutError: "Forward payout attempt timed out (auto-recovered)",
-            updatedAt: new Date(),
-          },
-        }
-      );
-      recoveredPaylinks = paylinkRes.modifiedCount;
-
-      // 3. Recover PaymentRequests stuck in FORWARD_PENDING without forwardTxid or forwardOpid
-      const reqRes = await PaymentRequest.updateMany(
-        {
-          status: "FORWARD_PENDING",
-          forwardTxid: { $exists: false },
-          forwardOpid: { $exists: false },
-          $or: [
-            { forwardAttemptAt: { $lt: thresholdDate } },
-            { updatedAt: { $lt: thresholdDate } },
-          ],
-        },
-        {
-          $set: {
-            status: "FULFILLED",
-            payoutError: "Forward payout attempt timed out (auto-recovered)",
-            updatedAt: new Date(),
-          },
-        }
-      );
-      recoveredRequests = reqRes.modifiedCount;
+      for (const tip of staleTips) {
+        const res = await this.reconcileTipClaim((tip as any)._id.toString());
+        if (res.status === "FUNDED") recoveredTips++;
+      }
     }
 
     // Also sweep in-memory store for unit test / dev environments
@@ -1519,6 +1605,37 @@ export const dbService = {
         ];
       }
       const requests = await PaymentRequest.find(filter).sort({ createdAt: -1 }).limit(50).lean();
+      if (requests && requests.length > 0) {
+        const now = Date.now();
+        for (let i = 0; i < requests.length; i++) {
+          const r: any = requests[i];
+          const key = `req_${String(r._id || r.id || i)}`;
+          const lastCheck = tipConfirmCheckCooldown.get(key) || 0;
+          if (
+            r.status === "FORWARD_PENDING" &&
+            r.forwardTxid &&
+            now - lastCheck >= TIP_CONFIRM_CHECK_INTERVAL_MS
+          ) {
+            tipConfirmCheckCooldown.set(key, now);
+            try {
+              const rawTx = await zallet.call<any>("getrawtransaction", [r.forwardTxid, 1]);
+              if (rawTx?.confirmations && rawTx.confirmations >= 1) {
+                const nowDate = new Date();
+                await PaymentRequest.findByIdAndUpdate(r._id, {
+                  $set: {
+                    status: "FULFILLED",
+                    confirmations: rawTx.confirmations,
+                    fulfilledAt: r.fulfilledAt || nowDate,
+                    updatedAt: nowDate,
+                  },
+                }).catch(() => {});
+                r.status = "FULFILLED";
+                r.confirmations = rawTx.confirmations;
+              }
+            } catch {}
+          }
+        }
+      }
       return requests || [];
     } catch (e) {
       if (IS_PRODUCTION) {
@@ -1623,7 +1740,7 @@ export const dbService = {
   /**
    * Settles a payment request after verifying on-chain evidence and uniqueness
    */
-  async settleRequest(params: { id: string; paidTxid: string; payerUsername?: string }) {
+  async settleRequest(params: { id: string; paidTxid: string; payerUsername?: string; payerXUserId?: string }) {
     const { id, paidTxid } = params;
     const cleanTxid = paidTxid?.trim();
 
@@ -1639,7 +1756,12 @@ export const dbService = {
       throw new Error(`REQUEST_CANNOT_BE_SETTLED: Current status is '${request.status}'`);
     }
 
-    if (params.payerUsername && request.targetUsernameSnapshot) {
+    const hasNumericTargetId = typeof request.targetXUserId === "string" && /^\d+$/.test(request.targetXUserId);
+    if (hasNumericTargetId && params.payerXUserId) {
+      if (params.payerXUserId !== request.targetXUserId) {
+        throw new Error("UNAUTHORIZED_SETTLER: Only the designated recipient can settle this payment request.");
+      }
+    } else if (params.payerUsername && request.targetUsernameSnapshot) {
       const cleanPayer = params.payerUsername.replace("@", "").toLowerCase();
       const cleanTarget = request.targetUsernameSnapshot.toLowerCase();
       if (cleanPayer !== cleanTarget) {
@@ -1725,6 +1847,36 @@ export const dbService = {
         filter.creatorUsernameSnapshot = new RegExp(`^${clean.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i");
       }
       const links = await PaymentLink.find(filter).sort({ createdAt: -1 }).limit(50).lean();
+      if (links && links.length > 0) {
+        const now = Date.now();
+        for (let i = 0; i < links.length; i++) {
+          const l: any = links[i];
+          const key = `link_${String(l._id || l.slug || i)}`;
+          const lastCheck = tipConfirmCheckCooldown.get(key) || 0;
+          if (
+            l.status === "FORWARD_PENDING" &&
+            l.forwardTxid &&
+            now - lastCheck >= TIP_CONFIRM_CHECK_INTERVAL_MS
+          ) {
+            tipConfirmCheckCooldown.set(key, now);
+            try {
+              const rawTx = await zallet.call<any>("getrawtransaction", [l.forwardTxid, 1]);
+              if (rawTx?.confirmations && rawTx.confirmations >= 1) {
+                const nowDate = new Date();
+                await PaymentLink.findByIdAndUpdate(l._id, {
+                  $set: {
+                    status: "SETTLED",
+                    confirmations: rawTx.confirmations,
+                    updatedAt: nowDate,
+                  },
+                }).catch(() => {});
+                l.status = "SETTLED";
+                l.confirmations = rawTx.confirmations;
+              }
+            } catch {}
+          }
+        }
+      }
       return links || [];
     } catch (e) {
       if (IS_PRODUCTION) {
@@ -1965,10 +2117,9 @@ export const dbService = {
 
   /**
    * Expire tips that have exceeded the 30-day claim period.
-   * Under V1 policy:
-   * 1. No automatic refund is made.
-   * 2. Status transitions atomically from FUNDED -> EXPIRED.
-   * 3. Idempotent and concurrency-safe against ongoing claims.
+   * F04 Policy:
+   * 1. Only UNFUNDED (CREATED) tips older than 30 days transition to EXPIRED.
+   * 2. FUNDED tips NEVER expire — recipients can always claim funded tips.
    */
   async expireOldTips(): Promise<{ expiredCount: number }> {
     const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
@@ -1979,7 +2130,8 @@ export const dbService = {
       await connectToDatabase();
       const res = await Tip.updateMany(
         {
-          status: "FUNDED",
+          status: "CREATED",
+          fundingTxid: { $exists: false },
           $or: [
             { createdAt: { $lte: thirtyDaysAgo } },
             { expiresAt: { $lte: now } },
@@ -2002,7 +2154,7 @@ export const dbService = {
     }
 
     memoryStore.tips.forEach((t) => {
-      if (t.status === "FUNDED") {
+      if (t.status === "CREATED" && !t.fundingTxid) {
         const isPastExpiry =
           (t.expiresAt && new Date(t.expiresAt) <= now) ||
           (t.createdAt && new Date(t.createdAt) <= thirtyDaysAgo);
@@ -2034,28 +2186,33 @@ export const dbService = {
     const cleanTarget = request.targetUsernameSnapshot?.toLowerCase();
     const cleanRequester = request.requesterUsernameSnapshot?.toLowerCase();
 
+    const hasRequesterId = Boolean(request.requesterUserId);
+    const hasNumericTargetId = typeof request.targetXUserId === "string" && /^\d+$/.test(request.targetXUserId);
+
     const isRequesterById = Boolean(
       userId && request.requesterUserId && userId === request.requesterUserId.toString()
     );
     const isTargetById = Boolean(
       userXUserId &&
-        request.targetXUserId &&
-        !request.targetXUserId.startsWith("mock_") &&
+        hasNumericTargetId &&
         userXUserId === request.targetXUserId
     );
+
+    // M02: Never fall back to mutable username check when immutable requesterUserId / numeric targetXUserId exists.
+    const isLegacyRequesterByHandle = Boolean(!hasRequesterId && cleanUser && cleanUser === cleanRequester);
+    const isLegacyTargetByHandle = Boolean(!hasNumericTargetId && cleanUser && cleanUser === cleanTarget);
 
     const isAuthorized =
       isRequesterById ||
       isTargetById ||
-      Boolean(cleanUser && (cleanUser === cleanTarget || cleanUser === cleanRequester));
+      isLegacyRequesterByHandle ||
+      isLegacyTargetByHandle;
 
     if (!isAuthorized) {
       throw new Error("UNAUTHORIZED: Only the target recipient or requester can reject this payment request.");
     }
 
-    const isTarget =
-      isTargetById ||
-      Boolean(cleanUser && cleanUser === cleanTarget && !isRequesterById && cleanUser !== cleanRequester);
+    const isTarget = isTargetById || (isLegacyTargetByHandle && !isRequesterById && !isLegacyRequesterByHandle);
     const cancelledByRole: "target" | "requester" = isTarget ? "target" : "requester";
     const cancelledByUsername = cleanUser || userUsername || (isTarget ? request.targetUsernameSnapshot : request.requesterUsernameSnapshot);
 
@@ -2167,36 +2324,67 @@ export const dbService = {
    * Manual or background retry for PayLink invoice payout forwarding.
    * Disburses payout directly from the unique deterministic escrow address derived for this slug.
    */
-  async retryForwardPayLink(slug: string, requestedByUsername?: string, customRecipientAddress?: string) {
+  async retryForwardPayLink(
+    slug: string,
+    requestedBy?: string | { userId?: string; xUserId?: string; username?: string },
+    _deprecatedCustomRecipient?: string
+  ) {
     const link = await this.getPayLinkBySlug(slug);
     if (!link) throw new Error("PAYLINK_NOT_FOUND");
 
-    if (requestedByUsername) {
-      const cleanUser = requestedByUsername.replace("@", "").toLowerCase();
-      const cleanCreator = (link.creatorUsernameSnapshot || "").toLowerCase();
-      if (cleanUser !== cleanCreator) {
-        throw new Error("UNAUTHORIZED: Only the invoice creator can trigger payout retries.");
+    // F02: Strict immutable creatorUserId authorization when present; never allow customRecipientAddress override.
+    if (requestedBy) {
+      const caller = typeof requestedBy === "string" ? { username: requestedBy } : requestedBy;
+      if (link.creatorUserId) {
+        const isOwnerById = Boolean(caller.userId && caller.userId === link.creatorUserId.toString());
+        if (!isOwnerById) {
+          throw new Error("UNAUTHORIZED: Only the invoice creator can trigger payout retries.");
+        }
+      } else {
+        const cleanUser = (caller.username || "").replace("@", "").toLowerCase();
+        const cleanCreator = (link.creatorUsernameSnapshot || "").toLowerCase();
+        if (!cleanUser || cleanUser !== cleanCreator) {
+          throw new Error("UNAUTHORIZED: Only the invoice creator can trigger payout retries.");
+        }
       }
     }
 
-    if (link.status === "PAID" && link.forwardTxid) {
-      return { success: true, message: "Invoice payout already settled.", forwardTxid: link.forwardTxid, link };
+    if ((link.status === "PAID" || link.status === "FORWARD_PENDING") && link.forwardTxid) {
+      return { success: true, message: "Invoice payout already broadcast or settled.", forwardTxid: link.forwardTxid, link };
     }
 
     if (!["FORWARD_PENDING", "SETTLING", "PAID"].includes(link.status)) {
       throw new Error(`CANNOT_RETRY_PAYOUT: Invoice status is '${link.status}' (expected 'FORWARD_PENDING', 'SETTLING', or 'PAID').`);
     }
 
-    // Acquire atomic forward lock to prevent concurrent double-payouts
+    // F03 Fail-Closed: Acquire atomic forward lock without blind 60s timeout release.
+    const FORWARD_RETRY_GRACE_MS = 10 * 60 * 1000;
     try {
       await connectToDatabase();
-      const lockCutoff = new Date(Date.now() - 60 * 1000);
+      const attemptAtMs = link.forwardAttemptAt ? new Date(link.forwardAttemptAt).getTime() : 0;
+      const hasActiveAttempt = attemptAtMs > 0;
+      if (hasActiveAttempt) {
+        if (Date.now() - attemptAtMs < FORWARD_RETRY_GRACE_MS) {
+          throw new Error("PAYOUT_IN_PROGRESS: Another forward attempt is already running or awaiting verification.");
+        }
+        const utxoState = await verifyEscrowUtxoUnspent(slug, {
+          escrowDepositAddress: link.escrowDepositAddress,
+          fundingTxid: link.paidTxid,
+          amountZec: link.amountZec,
+        });
+        if (utxoState !== "UNSPENT") {
+          throw new Error("PAYOUT_IN_PROGRESS: Escrow UTXO could not be confirmed unspent on-chain. Refusing unsafe retry.");
+        }
+      }
+
       const locked = await PaymentLink.findOneAndUpdate(
         {
           slug,
           status: { $in: ["FORWARD_PENDING", "SETTLING", "PAID"] },
           forwardTxid: { $exists: false },
-          $or: [{ forwardAttemptAt: { $exists: false } }, { forwardAttemptAt: null }, { forwardAttemptAt: { $lt: lockCutoff } }],
+          ...(hasActiveAttempt
+            ? { forwardAttemptAt: link.forwardAttemptAt }
+            : { $or: [{ forwardAttemptAt: { $exists: false } }, { forwardAttemptAt: null }] }),
         },
         { $set: { forwardAttemptAt: new Date() } },
         { new: true }
@@ -2245,11 +2433,12 @@ export const dbService = {
     // 3. Fresh payout attempt directly from the entity's unique transparent escrow UTXO
     const MINING_FEE_ZEC = 0.0001;
     const netPayoutAmount = Math.max(0, Math.round((payableAmountZec - MINING_FEE_ZEC) * 100000000) / 100000000);
-    checkPayoutCircuitBreaker(netPayoutAmount);
+    await checkPayoutCircuitBreakerDistributed(netPayoutAmount);
 
     try {
+      // F02: Always forward strictly to the locked recipientShieldedUa stored at creation
       const forwardResult = await zallet.sendShieldedPayout(
-        customRecipientAddress?.trim() || link.recipientShieldedUa,
+        link.recipientShieldedUa,
         netPayoutAmount,
         `VeilX Invoice: ${link.title || link.slug}`,
         undefined,
@@ -2258,8 +2447,20 @@ export const dbService = {
         paylinkKey.privateKeyHex
       );
       if (forwardResult.txid && !forwardResult.opid) {
-        const updated = await this.finalizePayLinkForward(slug, forwardResult.txid);
-        return { success: true, status: "PAID", forwardTxid: forwardResult.txid, link: updated };
+        // F08 Finality: Record forwardTxid in FORWARD_PENDING at 0-conf; reconciliation promotes to PAID at >=1 conf.
+        await connectToDatabase().catch(() => {});
+        const updated = await PaymentLink.findOneAndUpdate(
+          { slug },
+          { $set: { status: "FORWARD_PENDING", forwardTxid: forwardResult.txid, payoutError: undefined, updatedAt: new Date() } },
+          { new: true }
+        ).lean().catch(() => null);
+        const inMem = memoryStore.paylinks.find((l) => l.slug === slug);
+        if (inMem) {
+          inMem.status = "FORWARD_PENDING";
+          inMem.forwardTxid = forwardResult.txid;
+          inMem.payoutError = undefined;
+        }
+        return { success: true, status: "FORWARD_PENDING", forwardTxid: forwardResult.txid, link: updated || inMem || link };
       } else if (forwardResult.opid) {
         await connectToDatabase().catch(() => {});
         await PaymentLink.findOneAndUpdate(
@@ -2274,8 +2475,19 @@ export const dbService = {
         }
         return { success: true, status: "FORWARD_PENDING", forwardOpid: forwardResult.opid, link: inMem || link };
       } else if (forwardResult.txid) {
-        const updated = await this.finalizePayLinkForward(slug, forwardResult.txid);
-        return { success: true, status: "PAID", forwardTxid: forwardResult.txid, link: updated };
+        await connectToDatabase().catch(() => {});
+        const updated = await PaymentLink.findOneAndUpdate(
+          { slug },
+          { $set: { status: "FORWARD_PENDING", forwardTxid: forwardResult.txid, payoutError: undefined, updatedAt: new Date() } },
+          { new: true }
+        ).lean().catch(() => null);
+        const inMem = memoryStore.paylinks.find((l) => l.slug === slug);
+        if (inMem) {
+          inMem.status = "FORWARD_PENDING";
+          inMem.forwardTxid = forwardResult.txid;
+          inMem.payoutError = undefined;
+        }
+        return { success: true, status: "FORWARD_PENDING", forwardTxid: forwardResult.txid, link: updated || inMem || link };
       }
     } catch (err: any) {
       const rawMsg = err?.message || String(err);
@@ -2299,36 +2511,67 @@ export const dbService = {
    * Manual or background retry for direct payment request payout forwarding.
    * Disburses payout directly from the unique deterministic escrow address derived for this request ID.
    */
-  async retryForwardRequest(id: string, requestedByUsername?: string, customRecipientAddress?: string) {
+  async retryForwardRequest(
+    id: string,
+    requestedBy?: string | { userId?: string; xUserId?: string; username?: string },
+    _deprecatedCustomRecipient?: string
+  ) {
     const request = await this.getRequestById(id);
     if (!request) throw new Error("REQUEST_NOT_FOUND");
 
-    if (requestedByUsername) {
-      const cleanUser = requestedByUsername.replace("@", "").toLowerCase();
-      const cleanRequester = (request.requesterUsernameSnapshot || "").toLowerCase();
-      if (cleanUser !== cleanRequester) {
-        throw new Error("UNAUTHORIZED: Only the request creator can trigger payout retries.");
+    // F02: Strict immutable requesterUserId authorization when present; never allow customRecipientAddress override.
+    if (requestedBy) {
+      const caller = typeof requestedBy === "string" ? { username: requestedBy } : requestedBy;
+      if (request.requesterUserId) {
+        const isOwnerById = Boolean(caller.userId && caller.userId === request.requesterUserId.toString());
+        if (!isOwnerById) {
+          throw new Error("UNAUTHORIZED: Only the request creator can trigger payout retries.");
+        }
+      } else {
+        const cleanUser = (caller.username || "").replace("@", "").toLowerCase();
+        const cleanRequester = (request.requesterUsernameSnapshot || "").toLowerCase();
+        if (!cleanUser || cleanUser !== cleanRequester) {
+          throw new Error("UNAUTHORIZED: Only the request creator can trigger payout retries.");
+        }
       }
     }
 
-    if (request.status === "FULFILLED" && request.forwardTxid) {
-      return { success: true, message: "Payment request payout already settled.", forwardTxid: request.forwardTxid, request };
+    if ((request.status === "FULFILLED" || request.status === "FORWARD_PENDING") && request.forwardTxid) {
+      return { success: true, message: "Payment request payout already broadcast or settled.", forwardTxid: request.forwardTxid, request };
     }
 
     if (!["FORWARD_PENDING", "SETTLING", "FULFILLED"].includes(request.status)) {
       throw new Error(`CANNOT_RETRY_PAYOUT: Request status is '${request.status}' (expected 'FORWARD_PENDING', 'SETTLING', or 'FULFILLED').`);
     }
 
-    // Acquire atomic forward lock to prevent concurrent double-payouts
+    // F03 Fail-Closed: Acquire atomic forward lock without blind 60s timeout release.
+    const FORWARD_RETRY_GRACE_MS = 10 * 60 * 1000;
     try {
       await connectToDatabase();
-      const lockCutoff = new Date(Date.now() - 60 * 1000);
+      const attemptAtMs = request.forwardAttemptAt ? new Date(request.forwardAttemptAt).getTime() : 0;
+      const hasActiveAttempt = attemptAtMs > 0;
+      if (hasActiveAttempt) {
+        if (Date.now() - attemptAtMs < FORWARD_RETRY_GRACE_MS) {
+          throw new Error("PAYOUT_IN_PROGRESS: Another forward attempt is already running or awaiting verification.");
+        }
+        const utxoState = await verifyEscrowUtxoUnspent(id, {
+          escrowDepositAddress: request.escrowDepositAddress,
+          fundingTxid: request.paidTxid,
+          amountZec: request.amountZec,
+        });
+        if (utxoState !== "UNSPENT") {
+          throw new Error("PAYOUT_IN_PROGRESS: Escrow UTXO could not be confirmed unspent on-chain. Refusing unsafe retry.");
+        }
+      }
+
       const locked = await PaymentRequest.findOneAndUpdate(
         {
           _id: id,
           status: { $in: ["FORWARD_PENDING", "SETTLING", "FULFILLED"] },
           forwardTxid: { $exists: false },
-          $or: [{ forwardAttemptAt: { $exists: false } }, { forwardAttemptAt: null }, { forwardAttemptAt: { $lt: lockCutoff } }],
+          ...(hasActiveAttempt
+            ? { forwardAttemptAt: request.forwardAttemptAt }
+            : { $or: [{ forwardAttemptAt: { $exists: false } }, { forwardAttemptAt: null }] }),
         },
         { $set: { forwardAttemptAt: new Date() } },
         { new: true }
@@ -2377,11 +2620,12 @@ export const dbService = {
     // 3. Fresh payout attempt directly from the request's unique transparent escrow UTXO
     const MINING_FEE_ZEC = 0.0001;
     const netPayoutAmount = Math.max(0, Math.round((payableAmountZec - MINING_FEE_ZEC) * 100000000) / 100000000);
-    checkPayoutCircuitBreaker(netPayoutAmount);
+    await checkPayoutCircuitBreakerDistributed(netPayoutAmount);
 
     try {
+      // F02: Always forward strictly to the locked recipientShieldedUa stored at creation
       const forwardResult = await zallet.sendShieldedPayout(
-        customRecipientAddress?.trim() || request.recipientShieldedUa,
+        request.recipientShieldedUa,
         netPayoutAmount,
         request.memo || "VeilX Payment Request Fulfilled",
         undefined,
@@ -2390,8 +2634,20 @@ export const dbService = {
         reqKey.privateKeyHex
       );
       if (forwardResult.txid && !forwardResult.opid) {
-        const updated = await this.finalizeRequestForward(id, forwardResult.txid);
-        return { success: true, status: "FULFILLED", forwardTxid: forwardResult.txid, request: updated };
+        // F08 Finality: Record forwardTxid in FORWARD_PENDING at 0-conf; reconciliation promotes to FULFILLED at >=1 conf.
+        await connectToDatabase().catch(() => {});
+        const updated = await PaymentRequest.findByIdAndUpdate(
+          id,
+          { $set: { status: "FORWARD_PENDING", forwardTxid: forwardResult.txid, payoutError: undefined, updatedAt: new Date() } },
+          { new: true }
+        ).lean().catch(() => null);
+        const inMem = memoryStore.requests.find((r) => r._id === id || r.id === id);
+        if (inMem) {
+          inMem.status = "FORWARD_PENDING";
+          inMem.forwardTxid = forwardResult.txid;
+          inMem.payoutError = undefined;
+        }
+        return { success: true, status: "FORWARD_PENDING", forwardTxid: forwardResult.txid, request: updated || inMem || request };
       } else if (forwardResult.opid) {
         await connectToDatabase().catch(() => {});
         await PaymentRequest.findByIdAndUpdate(
@@ -2406,8 +2662,19 @@ export const dbService = {
         }
         return { success: true, status: "FORWARD_PENDING", forwardOpid: forwardResult.opid, request: inMem || request };
       } else if (forwardResult.txid) {
-        const updated = await this.finalizeRequestForward(id, forwardResult.txid);
-        return { success: true, status: "FULFILLED", forwardTxid: forwardResult.txid, request: updated };
+        await connectToDatabase().catch(() => {});
+        const updated = await PaymentRequest.findByIdAndUpdate(
+          id,
+          { $set: { status: "FORWARD_PENDING", forwardTxid: forwardResult.txid, payoutError: undefined, updatedAt: new Date() } },
+          { new: true }
+        ).lean().catch(() => null);
+        const inMem = memoryStore.requests.find((r) => r._id === id || r.id === id);
+        if (inMem) {
+          inMem.status = "FORWARD_PENDING";
+          inMem.forwardTxid = forwardResult.txid;
+          inMem.payoutError = undefined;
+        }
+        return { success: true, status: "FORWARD_PENDING", forwardTxid: forwardResult.txid, request: updated || inMem || request };
       }
     } catch (err: any) {
       const rawMsg = err?.message || String(err);
@@ -2464,6 +2731,18 @@ export const dbService = {
     // Process PayLinks
     for (const link of pendingLinks) {
       try {
+        // F08 Finality: If forwardTxid is already broadcast, promote to PAID only after >= 1 confirmation.
+        if (link.forwardTxid) {
+          const rawTx = await zallet.call<any>("getrawtransaction", [link.forwardTxid, 1]).catch(() => null);
+          const confs = Number(rawTx?.confirmations || 0);
+          if (confs >= 1) {
+            const finalized = await this.finalizePayLinkForward(link.slug, link.forwardTxid);
+            results.push({ type: "paylink", slug: link.slug, status: "PAID", forwardTxid: link.forwardTxid, confirmations: confs, link: finalized });
+          } else {
+            results.push({ type: "paylink", slug: link.slug, status: "FORWARD_PENDING", forwardTxid: link.forwardTxid, confirmations: confs });
+          }
+          continue;
+        }
         const res = await this.retryForwardPayLink(link.slug);
         results.push({ type: "paylink", slug: link.slug, ...res });
       } catch (err: any) {
@@ -2475,6 +2754,18 @@ export const dbService = {
     for (const req of pendingRequests) {
       const id = (req._id || req.id).toString();
       try {
+        // F08 Finality: If forwardTxid is already broadcast, promote to FULFILLED only after >= 1 confirmation.
+        if (req.forwardTxid) {
+          const rawTx = await zallet.call<any>("getrawtransaction", [req.forwardTxid, 1]).catch(() => null);
+          const confs = Number(rawTx?.confirmations || 0);
+          if (confs >= 1) {
+            const finalized = await this.finalizeRequestForward(id, req.forwardTxid);
+            results.push({ type: "request", id, status: "FULFILLED", forwardTxid: req.forwardTxid, confirmations: confs, request: finalized });
+          } else {
+            results.push({ type: "request", id, status: "FORWARD_PENDING", forwardTxid: req.forwardTxid, confirmations: confs });
+          }
+          continue;
+        }
         const res = await this.retryForwardRequest(id);
         results.push({ type: "request", id, ...res });
       } catch (err: any) {

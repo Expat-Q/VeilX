@@ -64,7 +64,7 @@ export async function POST(req: NextRequest) {
         {
           $set: {
             znsChallengeTarget: existing.displayName,
-            znsChallengeNonce: `${existing.address}::${challengeNonce}`,
+            znsChallengeNonce: `${existing.address}::${challengeNonce}::verify_existing`,
             znsChallengeExpiresAt: new Date(Date.now() + 60 * 60 * 1000),
           },
         }
@@ -101,7 +101,7 @@ export async function POST(req: NextRequest) {
       {
         $set: {
           znsChallengeTarget: claim.displayName,
-          znsChallengeNonce: `${recipientUa.trim()}::${challengeNonce}`,
+          znsChallengeNonce: `${recipientUa.trim()}::${challengeNonce}::new_claim`,
           znsChallengeExpiresAt: new Date(Date.now() + 60 * 60 * 1000),
         },
       }

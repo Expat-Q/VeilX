@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { dbService } from "@/lib/db-service";
 import { getCurrentUser } from "@/lib/auth";
-import { rateLimit, getClientIp } from "@/lib/rate-limit";
+import { rateLimitDistributed, getClientIp } from "@/lib/rate-limit";
 
 export async function POST(
   req: NextRequest,
@@ -9,7 +9,7 @@ export async function POST(
 ) {
   try {
     const ip = getClientIp(req);
-    const rl = rateLimit(`settle_paylink_${ip}`, { limit: 15, windowMs: 60000 });
+    const rl = await rateLimitDistributed(`settle_paylink_${ip}`, { limit: 15, windowMs: 60000 });
     if (!rl.success) {
       return NextResponse.json(
         { error: `RATE_LIMIT_EXCEEDED: Too many settlement requests. Please retry in ${rl.resetSeconds}s.` },

@@ -39,7 +39,8 @@ export function PayLinkModal({ isOpen, onClose, inline = false }: PayLinkModalPr
   }, []);
 
   const { formatZecToUsd } = useZecPrice();
-  const addressValidation = shieldedUa.trim() ? validateZcashAddressFull(shieldedUa.trim(), "mainnet") : null;
+  const activeZcashNetwork = process.env.NEXT_PUBLIC_ZCASH_NETWORK === "testnet" ? "testnet" : "mainnet";
+  const addressValidation = shieldedUa.trim() ? validateZcashAddressFull(shieldedUa.trim(), activeZcashNetwork) : null;
 
   useEffect(() => {
     if (isOpen) {

@@ -22,7 +22,6 @@ export interface PcztFinalizeRequest {
   requestId?: string;
   destinationAddress?: string;
   proofBundle: OrchardActionBundle;
-  pcztSignedHex?: string;
   expiryHeight?: number;
 }
 
@@ -30,7 +29,7 @@ export interface PcztFinalizeResponse {
   success: boolean;
   txid?: string; // Genuine 64-char hex transaction ID
   explorerUrl?: string;
-  status?: "SETTLED" | "BROADCAST_CONFIRMING";
+  status?: "SETTLED" | "BROADCASTED" | "BROADCAST_CONFIRMING";
   error?: string;
 }
 

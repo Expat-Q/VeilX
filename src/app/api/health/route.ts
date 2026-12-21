@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import mongoose from "mongoose";
 import { connectToDatabase } from "@/lib/mongodb";
 import { zallet, ALLOW_PAYMENT_SIMULATION } from "@/lib/zcash";
-import { isPayoutsHalted } from "@/lib/payout-controls";
+import { isPayoutsHaltedDistributed } from "@/lib/payout-controls";
 
 export async function GET() {
   const timestamp = new Date().toISOString();
@@ -29,8 +29,8 @@ export async function GET() {
     nodeError = err.message || "Failed to reach Zcash RPC";
   }
 
-  // 3. Circuit breaker status
-  const payoutsHalted = isPayoutsHalted();
+  // 3. Shared MongoDB circuit breaker status (F15)
+  const payoutsHalted = await isPayoutsHaltedDistributed();
 
   const isHealthy = dbStatus === "connected" && (nodeStatus === "reachable" || (ALLOW_PAYMENT_SIMULATION && nodeStatus === "simulated"));
   const statusCode = isHealthy ? 200 : 503;

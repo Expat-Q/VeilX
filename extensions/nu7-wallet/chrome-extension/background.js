@@ -370,6 +370,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   if (message.type === "VEILX_GET_TRANSACTION_HISTORY") {
     (async () => {
+      const vault = await getVaultData();
       const mnemonic = message.mnemonic || vault?.mnemonic;
       if (!mnemonic) {
         return { success: true, transactions: [] };
@@ -554,7 +555,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       }
 
       case "zcash_getAddresses": {
-        if (!origin || !authorizedOrigins.has(origin)) {
+        const authorized = await getAuthorizedOrigins();
+        if (!trustedOrigin || !authorized.has(trustedOrigin)) {
           throw new Error("UNAUTHORIZED_ORIGIN: Please connect your wallet via zcash_connect first.");
         }
         return {
@@ -565,7 +567,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       }
 
       case "zcash_getBalance": {
-        if (!origin || !authorizedOrigins.has(origin)) {
+        const authorized = await getAuthorizedOrigins();
+        if (!trustedOrigin || !authorized.has(trustedOrigin)) {
           throw new Error("UNAUTHORIZED_ORIGIN: Please connect your wallet via zcash_connect first.");
         }
         let confirmedZec = 0;
@@ -585,22 +588,26 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         }
 
         let shieldedZec = 0;
+        const isShieldedSynced = Boolean(vault && vault.lastSyncedAt);
         if (vault && typeof vault.shieldedBalance === "number" && vault.shieldedBalance > 0) {
           shieldedZec = vault.shieldedBalance;
         }
 
         const totalZec = confirmedZec + shieldedZec;
+        // F11: Never report unverified/cached shielded balances as spendable unless synced.
+        const spendableZec = confirmedZec + (isShieldedSynced ? shieldedZec : 0);
         const totalStr = totalZec.toFixed(8);
         const transStr = confirmedZec.toFixed(8);
         const shieldStr = shieldedZec.toFixed(8);
+        const spendableStr = spendableZec.toFixed(8);
 
         return {
           total: totalStr,
           transparent: transStr,
           shielded: shieldStr,
-          confirmed: totalStr,
-          spendable: totalStr,
-          available: totalStr,
+          confirmed: transStr,
+          spendable: spendableStr,
+          available: spendableStr,
           accounts: [
             {
               id: "veilx-0",
@@ -610,11 +617,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                 total: totalStr,
                 transparent: transStr,
                 shielded: shieldStr,
-                confirmed: totalStr,
-                spendable: totalStr,
-                available: totalStr,
+                confirmed: transStr,
+                spendable: spendableStr,
+                available: spendableStr,
               },
-              synced: true,
+              synced: isShieldedSynced,
             },
           ],
         };

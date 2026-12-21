@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { dbService } from "@/lib/db-service";
-import { rateLimit, getClientIp } from "@/lib/rate-limit";
+import { rateLimitDistributed, getClientIp } from "@/lib/rate-limit";
 
 export async function POST(
   req: NextRequest,
@@ -8,7 +8,7 @@ export async function POST(
 ) {
   try {
     const ip = getClientIp(req);
-    const rl = rateLimit(`fund_tip_${ip}`, { limit: 20, windowMs: 60000 });
+    const rl = await rateLimitDistributed(`fund_tip_${ip}`, { limit: 20, windowMs: 60000 });
     if (!rl.success) {
       return NextResponse.json(
         { error: `RATE_LIMIT_EXCEEDED: Too many funding verification requests. Please retry in ${rl.resetSeconds}s.` },

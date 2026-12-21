@@ -109,18 +109,17 @@ async function runFailureSuite() {
   });
 
   // -------------------------------------------------------------
-  // Scenario 2: Tip Expiration (30-day lifecycle)
+  // Scenario 2: Tip Expiration (F04 Policy: Funded tips stay claimable; unfunded CREATED tips expire)
   // -------------------------------------------------------------
-  await runTest("3. Tip Expiration: Expired tips cannot be claimed", async () => {
-    const tip = await dbService.createTip({
+  await runTest("3. Tip Expiration: Unfunded expired tips cannot be claimed, while funded tips stay claimable", async () => {
+    const unfundedTip = await dbService.createTip({
       recipientXUserId: "expire_user_1",
       recipientUsername: "expire_target",
       amountZec: 0.25,
     });
-    const tipId = tip._id ? tip._id.toString() : tip.id;
-    await dbService.confirmTipFunding(tipId, "test_tx_expire_" + Date.now());
+    const tipId = unfundedTip._id ? unfundedTip._id.toString() : unfundedTip.id;
 
-    // Artificially expire the tip in memory store / db
+    // Artificially expire the UNFUNDED tip in memory store
     const inMem = (global as any).__memoryStore?.tips?.find((t: any) => (t._id || t.id) === tipId);
     if (inMem) {
       inMem.status = "EXPIRED";
@@ -139,27 +138,42 @@ async function runFailureSuite() {
     );
   });
 
-  await runTest("4. Tip Expiration: Batch expireOldTips transitions FUNDED tips older than 30 days", async () => {
-    const tip = await dbService.createTip({
+  await runTest("4. Tip Expiration: Batch expireOldTips expires stale CREATED tips and preserves FUNDED tips", async () => {
+    const fundedTip = await dbService.createTip({
       recipientXUserId: "batch_expire_user",
       recipientUsername: "batch_target",
       amountZec: 0.15,
     });
-    const tipId = tip._id ? tip._id.toString() : tip.id;
-    await dbService.confirmTipFunding(tipId, "test_tx_bexpire_" + Date.now());
+    const fundedTipId = fundedTip._id ? fundedTip._id.toString() : fundedTip.id;
+    await dbService.confirmTipFunding(fundedTipId, "test_tx_bexpire_" + Date.now());
 
-    // Backdate createdAt to 31 days ago
-    const inMem = (global as any).__memoryStore?.tips?.find((t: any) => (t._id || t.id) === tipId);
-    if (inMem) {
-      inMem.createdAt = new Date(Date.now() - 31 * 24 * 60 * 60 * 1000);
-      inMem.expiresAt = new Date(Date.now() - 1 * 24 * 60 * 60 * 1000);
+    const unfundedTip = await dbService.createTip({
+      recipientXUserId: "batch_expire_unfunded",
+      recipientUsername: "batch_unfunded",
+      amountZec: 0.15,
+    });
+    const unfundedTipId = unfundedTip._id ? unfundedTip._id.toString() : unfundedTip.id;
+
+    // Backdate both tips to 31 days ago
+    const oldDate = new Date(Date.now() - 31 * 24 * 60 * 60 * 1000);
+    const inMemFunded = (global as any).__memoryStore?.tips?.find((t: any) => (t._id || t.id) === fundedTipId);
+    if (inMemFunded) {
+      inMemFunded.createdAt = oldDate;
+      inMemFunded.expiresAt = oldDate;
+    }
+    const inMemUnfunded = (global as any).__memoryStore?.tips?.find((t: any) => (t._id || t.id) === unfundedTipId);
+    if (inMemUnfunded) {
+      inMemUnfunded.createdAt = oldDate;
+      inMemUnfunded.expiresAt = oldDate;
     }
 
     const { expiredCount } = await dbService.expireOldTips();
     assert.ok(expiredCount >= 1);
 
-    const updatedTip = await dbService.getTipById(tipId);
-    assert.strictEqual(updatedTip?.status, "EXPIRED");
+    const updatedFunded = await dbService.getTipById(fundedTipId);
+    const updatedUnfunded = await dbService.getTipById(unfundedTipId);
+    assert.strictEqual(updatedFunded?.status, "FUNDED", "Funded tips must NEVER expire (F04)");
+    assert.strictEqual(updatedUnfunded?.status, "EXPIRED", "Unfunded CREATED tips older than 30 days must expire");
   });
 
   // -------------------------------------------------------------

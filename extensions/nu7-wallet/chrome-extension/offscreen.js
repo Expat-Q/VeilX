@@ -21,21 +21,31 @@ let activeWallet = null;
 let activeMnemonic = null;
 let activeAccountId = 1;
 
-// Concurrency Mutex to prevent simultaneous SQLite writes/reads in Wasm
+// F10 Strict FIFO Mutex: NEVER force-release an active lock on timeout while WASM/SQLite is running.
 let isOperating = false;
-async function acquireWalletLock(timeoutMs = 5000) {
-  const start = Date.now();
-  while (isOperating) {
-    if (Date.now() - start > timeoutMs) {
-      console.warn("[VeilX Offscreen] Wallet lock acquisition timed out after " + timeoutMs + "ms; forcing release.");
-      isOperating = false;
-      break;
-    }
-    await new Promise((r) => setTimeout(r, 60));
+const lockWaitQueue = [];
+async function acquireWalletLock(timeoutMs = 30000) {
+  if (!isOperating) {
+    isOperating = true;
+    return;
   }
-  isOperating = true;
+  return new Promise((resolve, reject) => {
+    const waiter = { resolve, reject, timer: null };
+    waiter.timer = setTimeout(() => {
+      const idx = lockWaitQueue.indexOf(waiter);
+      if (idx !== -1) lockWaitQueue.splice(idx, 1);
+      reject(new Error("WALLET_BUSY: Another wallet operation is still in progress. Please retry shortly."));
+    }, timeoutMs);
+    lockWaitQueue.push(waiter);
+  });
 }
 function releaseWalletLock() {
+  if (lockWaitQueue.length > 0) {
+    const next = lockWaitQueue.shift();
+    if (next && next.timer) clearTimeout(next.timer);
+    if (next) next.resolve();
+    return;
+  }
   isOperating = false;
 }
 
@@ -1069,8 +1079,18 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           veilxEngine.tree_append_commitments(commitments_hex);
         }
 
-        // 2. Trial-decrypt and track notes
-        await processOrchardActions(actions, fvk_hex, block_height);
+        // 2. Trial-decrypt and track notes (F11: pass persisted arrays and save changes)
+        const spendableNotes = await loadSpendableNotes();
+        const sentHistory = await loadSentHistory();
+        const { notesChanged, sentChanged } = processOrchardActions(
+          actions,
+          fvk_hex,
+          block_height,
+          spendableNotes,
+          sentHistory
+        );
+        if (notesChanged) await persistSpendableNotes(spendableNotes);
+        if (sentChanged) await persistSentHistory(sentHistory);
 
         // 3. Checkpoint periodically (every 10 blocks)
         if (block_height % 10 === 0) {
@@ -1161,20 +1181,12 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 
           const changeAmount = selectedTotal - targetAmount - fee;
           const anchor = veilxEngine.tree_get_anchor();
-          let sighash = payload.sighash_hex;
-          if (!sighash || sighash.length !== 64) {
-            const encoder = new TextEncoder();
-            const preimage = new Uint8Array([
-              ...encoder.encode(anchor || ""),
-              ...encoder.encode(recipient_address || ""),
-              ...encoder.encode(String(targetAmount)),
-              ...encoder.encode(String(changeAmount)),
-              ...encoder.encode(memo || ""),
-            ]);
-            const hashBuf = await crypto.subtle.digest("SHA-256", preimage);
-            sighash = Array.from(new Uint8Array(hashBuf))
-              .map((b) => b.toString(16).padStart(2, "0"))
-              .join("");
+          // F11: Require a canonical 32-byte ZIP-244 sighash (never substitute an ad-hoc SHA-256 preimage).
+          const sighash = typeof payload.sighash_hex === "string" ? payload.sighash_hex.trim() : "";
+          if (!/^[0-9a-fA-F]{64}$/.test(sighash)) {
+            throw new Error(
+              "INVALID_SIGHASH: Canonical 32-byte ZIP-244 sighash_hex is required for native Orchard spend authorization."
+            );
           }
 
           const spends = selected.map(note => ({
@@ -1199,17 +1211,12 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
             sighash_hex: sighash,
           });
 
-          // Mark spent notes
-          for (const sel of selected) {
-            const idx = allNotes.findIndex(n => n.cmx_hex === sel.cmx_hex);
-            if (idx >= 0) allNotes[idx].spent = true;
-          }
-          await persistSpendableNotes(allNotes);
-
+          // F11: Do NOT mark notes spent before broadcast succeeds; return selected commitments for post-broadcast marking.
           return {
             success: true,
             bundle: spendBundle,
             selected_notes: selected.length,
+            selected_note_commitments: selected.map((s) => s.cmx_hex),
             total_input_zatoshis: selectedTotal,
             change_zatoshis: changeAmount,
             fee_zatoshis: fee,

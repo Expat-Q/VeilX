@@ -29,10 +29,12 @@ export async function POST(
       );
     }
 
-    const body = await req.json().catch(() => ({}));
-    const customRecipient = body.recipientAddress?.trim();
-
-    const result = await dbService.retryForwardRequest(requestId.trim(), user.xUsername, customRecipient);
+    // F02: Authorize strictly via immutable authenticated account IDs and never allow customRecipientAddress overrides.
+    const result = await dbService.retryForwardRequest(requestId.trim(), {
+      userId: user.userId,
+      xUserId: user.xUserId,
+      username: user.xUsername,
+    });
 
     return NextResponse.json({
       success: true,

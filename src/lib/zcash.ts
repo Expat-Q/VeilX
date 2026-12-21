@@ -573,8 +573,11 @@ export class ZalletClient {
       return json.result as T;
     } catch (error: any) {
       // Automatic Secondary RPC Failover (e.g. NowNodes fallback if GetBlock is unreachable)
-      // NEVER automatically retry non-idempotent wallet-spending RPC writes on a second provider after timeout.
-      const isNonIdempotentSpend = method === "z_sendmany" || method === "z_shieldcoinbase";
+      // NEVER automatically retry non-idempotent wallet-spending or broadcast RPC writes on a second provider after timeout (F03).
+      const isNonIdempotentSpend =
+        method === "z_sendmany" ||
+        method === "z_shieldcoinbase" ||
+        method === "sendrawtransaction";
       const fallbackUrl = process.env.NOWNODES_RPC_URL;
       const fallbackApiKey = process.env.NOWNODES_API_KEY;
       if (!isNonIdempotentSpend && fallbackUrl && this.url !== fallbackUrl) {
@@ -786,45 +789,59 @@ export class ZalletClient {
 
   /**
    * Queries unspent transaction outputs (UTXOs) for an escrow transparent address.
-   * If node getaddressutxos fails or returns empty, seamlessly resolves directly from fundingTxid.
+   * F01 Fail-Closed Guarantee: When getaddressutxos is unavailable or empty, NEVER treat
+   * historical getrawtransaction outputs as unspent without independently verifying live
+   * UTXO existence via gettxout(fundingTxid, vout, true).
    */
   async getEscrowUtxos(address?: string, fundingTxid?: string): Promise<any[]> {
     const escrowAddr = address || process.env.ESCROW_PLATFORM_TRANSPARENT_ADDRESS;
     if (!escrowAddr) return [];
+    let addressIndexFailed = false;
     try {
       const res = await this.call<any[]>("getaddressutxos", [{ addresses: [escrowAddr] }]);
       if (Array.isArray(res) && res.length > 0) {
         return res;
       }
+      if (Array.isArray(res) && res.length === 0 && !fundingTxid) {
+        return [];
+      }
     } catch (err: any) {
+      addressIndexFailed = true;
       console.warn(`[Escrow] Failed to query UTXOs for ${escrowAddr} via getaddressutxos:`, err?.message || err);
     }
 
-    // High-reliability fallback: Resolve UTXO directly from the entity's confirmed funding txid
+    // F01 Safe Fallback: Inspect fundingTxid outputs ONLY if gettxout confirms the outpoint is still unspent.
     if (fundingTxid) {
-      try {
-        const rawTx = await this.call<any>("getrawtransaction", [fundingTxid.trim(), 1]);
-        if (rawTx && Array.isArray(rawTx.vout)) {
-          for (let i = 0; i < rawTx.vout.length; i++) {
-            const out = rawTx.vout[i];
-            const addresses: string[] =
-              out.scriptPubKey?.addresses || (out.scriptPubKey?.address ? [out.scriptPubKey.address] : []);
-            if (addresses.includes(escrowAddr)) {
-              return [
-                {
-                  txid: fundingTxid.trim(),
-                  outputIndex: typeof out.n === "number" ? out.n : i,
-                  satoshis: Math.round((out.value || 0) * 1e8),
-                  address: escrowAddr,
-                  script: out.scriptPubKey.hex,
-                },
-              ];
+      const cleanTxid = fundingTxid.trim();
+      const rawTx = await this.call<any>("getrawtransaction", [cleanTxid, 1]);
+      if (rawTx && Array.isArray(rawTx.vout)) {
+        const verifiedUnspent: any[] = [];
+        for (let i = 0; i < rawTx.vout.length; i++) {
+          const out = rawTx.vout[i];
+          const addresses: string[] =
+            out.scriptPubKey?.addresses || (out.scriptPubKey?.address ? [out.scriptPubKey.address] : []);
+          if (addresses.includes(escrowAddr)) {
+            const voutIndex = typeof out.n === "number" ? out.n : i;
+            // Verify live UTXO existence including mempool spends (null => spent, error => propagate as UNKNOWN)
+            const liveUtxo = await this.call<any>("gettxout", [cleanTxid, voutIndex, true]);
+            if (liveUtxo) {
+              verifiedUnspent.push({
+                txid: cleanTxid,
+                outputIndex: voutIndex,
+                satoshis: Math.round((out.value || 0) * 1e8),
+                address: escrowAddr,
+                script: out.scriptPubKey.hex,
+              });
             }
           }
         }
-      } catch (rawErr: any) {
-        console.warn(`[Escrow] Failed to resolve UTXO from fundingTxid ${fundingTxid}:`, rawErr?.message || rawErr);
+        return verifiedUnspent;
       }
+      if (addressIndexFailed) {
+        throw new Error(`UTXO_VERIFICATION_UNAVAILABLE: Could not verify UTXO state for ${escrowAddr}`);
+      }
+    } else if (addressIndexFailed) {
+      throw new Error(`UTXO_VERIFICATION_UNAVAILABLE: getaddressutxos failed for ${escrowAddr}`);
     }
 
     return [];

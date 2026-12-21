@@ -1,29 +1,23 @@
 import { NextRequest, NextResponse } from "next/server";
-import { swapService } from "@/lib/swap-service";
+import { rateLimitDistributed, getClientIp } from "@/lib/rate-limit";
 
-export async function GET(
-  req: NextRequest,
-  { params }: { params: { id: string } }
-) {
-  try {
-    const orderId = params.id;
-    if (!orderId) {
-      return NextResponse.json({ error: "Swap order ID is required" }, { status: 400 });
-    }
-
-    let order = swapService.getOrder(orderId);
-    if (!order) {
-      order = await swapService.getOrderAsync(orderId);
-    }
-    if (!order) {
-      return NextResponse.json({ error: "Swap order not found" }, { status: 404 });
-    }
-
-    return NextResponse.json({
-      success: true,
-      order,
-    });
-  } catch (error: any) {
-    return NextResponse.json({ error: error.message || "Failed to fetch swap order" }, { status: 500 });
+export async function GET(req: NextRequest) {
+  const rl = await rateLimitDistributed(`swap_get_retired_${getClientIp(req)}`, {
+    limit: 30,
+    windowMs: 60000,
+  });
+  if (!rl.success) {
+    return NextResponse.json(
+      { error: `RATE_LIMIT_EXCEEDED: Retry in ${rl.resetSeconds}s.` },
+      { status: 429 }
+    );
   }
+  return NextResponse.json(
+    {
+      success: false,
+      error:
+        "SIDESHIFT_RETIRED: Legacy SideShift swap orders have been retired in favor of NEAR Confidential Intents.",
+    },
+    { status: 410 }
+  );
 }
