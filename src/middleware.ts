@@ -37,7 +37,10 @@ export function middleware(request: NextRequest) {
   const method = request.method.toUpperCase();
   const pathname = request.nextUrl.pathname;
   if (pathname.startsWith("/api/") && ["POST", "PUT", "DELETE", "PATCH"].includes(method)) {
-    const isWebhookOrCron = pathname.startsWith("/api/cron/") || pathname.startsWith("/api/sync");
+    const isWebhookOrCron =
+      pathname.startsWith("/api/cron/") ||
+      pathname.startsWith("/api/sync") ||
+      pathname.startsWith("/api/webhooks/paj");
 
     if (!isWebhookOrCron) {
       const origin = request.headers.get("origin");

@@ -204,7 +204,10 @@ export function DashboardOverview({
           tipsData.tips.forEach((t: any) => {
             const senderSnapshot = (t.senderUsernameSnapshot || "").toLowerCase();
             const recipientSnapshot = (t.recipientUsernameSnapshot || "").toLowerCase();
-            const isUserSender = (safeUsername && senderSnapshot === safeUsername) || (safeUserId && t.senderUserId && String(t.senderUserId) === String(safeUserId));
+            const isUserSender =
+              Boolean(t.isViewerSender) ||
+              (safeUsername && senderSnapshot === safeUsername) ||
+              (safeUserId && t.senderUserId && String(t.senderUserId) === String(safeUserId));
             const isUserRecipient = safeUsername ? recipientSnapshot === safeUsername : false;
             
             if (isUserSender || isUserRecipient) {
@@ -353,7 +356,7 @@ export function DashboardOverview({
     } finally {
       setIsLoadingActivity(false);
     }
-  }, [safeUsername]);
+  }, [safeUsername, safeUserId]);
 
   // Initial load and live polling
   useEffect(() => {

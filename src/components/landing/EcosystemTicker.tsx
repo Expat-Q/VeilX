@@ -17,7 +17,7 @@ export function EcosystemTicker() {
   const displayItems = [...tickerItems, ...tickerItems];
 
   return (
-    <div className="w-full border-y border-butter-300 bg-[#FAF6EE]/80 py-3.5 overflow-hidden backdrop-blur-sm relative select-none">
+    <div className="w-full border-y border-butter-300 bg-butter-100/80 py-3.5 overflow-hidden backdrop-blur-sm relative select-none">
       {/* Subtle edge fade overlays */}
       <div className="absolute left-0 top-0 bottom-0 w-12 bg-gradient-to-r from-[#FAF6EE] to-transparent z-10 pointer-events-none" />
       <div className="absolute right-0 top-0 bottom-0 w-12 bg-gradient-to-l from-[#FAF6EE] to-transparent z-10 pointer-events-none" />

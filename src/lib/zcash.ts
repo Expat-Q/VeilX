@@ -112,6 +112,7 @@ export interface VerificationResult {
   detectedInMempool?: boolean;
   reason?: string;
   actualAmountZec?: number;
+  fundingVout?: number;
   confirmations?: number;
   blockHeight?: number;
   memo?: string;
@@ -1211,12 +1212,24 @@ export class ZalletClient {
     txid: string;
     expectedAddress: string;
     expectedAmountZec: number;
+    minAcceptableAmountZec?: number;
+    allowTransparentInflow?: boolean;
     minConfirmations?: number;
     network?: Network;
     expectedMemo?: string;
     action?: CompactActionInput;
   }): Promise<VerificationResult> {
-    const { txid, expectedAddress, expectedAmountZec, minConfirmations = 1, network = ZCASH_NETWORK, expectedMemo, action } = params;
+    const {
+      txid,
+      expectedAddress,
+      expectedAmountZec,
+      minAcceptableAmountZec,
+      allowTransparentInflow = false,
+      minConfirmations = 1,
+      network = ZCASH_NETWORK,
+      expectedMemo,
+      action,
+    } = params;
 
     if (!txid || typeof txid !== "string" || !txid.trim()) {
       return { verified: false, reason: "TRANSACTION_ID_REQUIRED: Please provide a valid transaction hash." };
@@ -1258,8 +1271,10 @@ export class ZalletClient {
         }
 
         let totalPaidToTarget = 0;
+        let matchedVout: number | undefined = undefined;
         if (Array.isArray(rawTx.vout)) {
-          for (const out of rawTx.vout) {
+          for (let idx = 0; idx < rawTx.vout.length; idx++) {
+            const out = rawTx.vout[idx];
             const addresses: string[] = [];
             if (Array.isArray(out.scriptPubKey?.addresses)) {
               addresses.push(...out.scriptPubKey.addresses);
@@ -1269,12 +1284,21 @@ export class ZalletClient {
             }
             if (addresses.some((a) => targetAddresses.has(a))) {
               totalPaidToTarget += out.value || 0;
+              if (matchedVout === undefined) {
+                matchedVout = typeof out.n === "number" ? out.n : idx;
+              }
             }
           }
         }
 
-        if (totalPaidToTarget >= expectedAmountZec * 0.999) {
-          // Verify that deposits to the escrow vault originated from a shielded pool
+        const effectiveMinAmountZec =
+          typeof minAcceptableAmountZec === "number" && Number.isFinite(minAcceptableAmountZec) && minAcceptableAmountZec > 0
+            ? minAcceptableAmountZec
+            : expectedAmountZec * 0.999;
+
+        if (totalPaidToTarget >= effectiveMinAmountZec) {
+          // Verify that direct deposits to the escrow vault originated from a shielded pool
+          // (explicitly relaxed only for verified NEAR Intents solver payouts into per-tip t1 escrow)
           const isPayingToEscrowVault = targetAddresses.has(escrowTransparentVault);
           const hasShieldedInputs =
             (rawTx.orchard && Array.isArray(rawTx.orchard.actions) && rawTx.orchard.actions.length > 0) ||
@@ -1286,10 +1310,11 @@ export class ZalletClient {
             rawTx.vin.length > 0 &&
             rawTx.vin.some((inTx: any) => inTx.txid && inTx.txid !== "0000000000000000000000000000000000000000000000000000000000000000");
 
-          if (isPayingToEscrowVault && !hasShieldedInputs && hasTransparentInputs) {
+          if (!allowTransparentInflow && isPayingToEscrowVault && !hasShieldedInputs && hasTransparentInputs) {
             return {
               verified: false,
               actualAmountZec: totalPaidToTarget,
+              fundingVout: matchedVout,
               confirmations,
               blockHeight: rawTx.height,
               reason: "TRANSPARENT_INFLOW_REJECTED: Transaction was sent from a transparent address. VeilX requires all deposits to originate from a shielded balance (Zashi, YWallet, or Noir) to guarantee 100% sender privacy.",
@@ -1301,6 +1326,7 @@ export class ZalletClient {
               verified: false,
               detectedInMempool: true,
               actualAmountZec: totalPaidToTarget,
+              fundingVout: matchedVout,
               confirmations,
               blockHeight: rawTx.height,
               reason: `INSUFFICIENT_CONFIRMATIONS: Transaction has ${confirmations} confirmations (requires at least ${minConfirmations}).`,
@@ -1310,6 +1336,7 @@ export class ZalletClient {
             verified: true,
             detectedInMempool: confirmations === 0,
             actualAmountZec: totalPaidToTarget,
+            fundingVout: matchedVout,
             confirmations,
             blockHeight: rawTx.height,
           };

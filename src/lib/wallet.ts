@@ -115,7 +115,8 @@ export async function signMessageWithNoir(message: string): Promise<{
   if (!client || typeof client.signMessage !== "function") {
     throw new Error("NOIR_SIGN_UNAVAILABLE: Noir Wallet 2.x is required for message signing.");
   }
-  const res: any = await client.signMessage(message);
+  // Use derived signing mode so Noir Wallet never leaks the user's transparent t1 address
+  const res: any = await (client.signMessage as any)(message, { signingMode: "derived" });
   const signature = typeof res === "string" ? res : res?.signature || res?.signatureHex;
   if (!signature) {
     throw new Error("Wallet did not return a message signature.");

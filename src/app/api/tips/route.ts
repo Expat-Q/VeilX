@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { dbService } from "@/lib/db-service";
 import { getCurrentUser } from "@/lib/auth";
+import { connectToDatabase } from "@/lib/mongodb";
+import { User } from "@/models/User";
 import { resolveXRecipient } from "@/lib/recipient-resolver";
 import { rateLimitDistributed, getClientIp } from "@/lib/rate-limit";
 import { isSameXAccount } from "@/lib/utils";
@@ -11,7 +13,15 @@ export async function GET(req: NextRequest) {
     if (!user) {
       return NextResponse.json({ success: true, tips: [] });
     }
-    const tips = await dbService.getTips(user.xUsername, user.userId, false, user.xUserId);
+    let canonicalUserId = user.userId;
+    try {
+      await connectToDatabase();
+      const dbUser = await User.findOne({ xUserId: user.xUserId }).select("_id").lean();
+      if (dbUser?._id) canonicalUserId = String(dbUser._id);
+    } catch {
+      // fall back to cookie userId
+    }
+    const tips = await dbService.getTips(user.xUsername, canonicalUserId, false, user.xUserId);
     return NextResponse.json({ success: true, tips });
   } catch (error) {
     console.error("Fetch tips error:", error);

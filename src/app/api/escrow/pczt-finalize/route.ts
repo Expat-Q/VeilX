@@ -65,6 +65,27 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    // Hard 90-minute expiry guard for Paj Cash pooled deposit addresses (prevents sending ZEC to a reclaimed address)
+    if (tipId && rawDest && typeof rawDest === "string") {
+      const pajOrder = await db.collection("fiatpayoutorders").findOne({
+        tipId: String(tipId),
+        pajDepositUa: rawDest.trim(),
+      });
+      if (pajOrder && pajOrder.expiresAt && new Date(pajOrder.expiresAt).getTime() <= Date.now()) {
+        await db.collection("fiatpayoutorders").updateOne(
+          { _id: pajOrder._id, status: "INIT" },
+          { $set: { status: "EXPIRED" } }
+        );
+        return NextResponse.json<PcztFinalizeResponse>(
+          {
+            success: false,
+            error: "PAJ_ORDER_EXPIRED: Bank cashout window expired. Please start a fresh bank withdrawal.",
+          },
+          { status: 409 }
+        );
+      }
+    }
+
     // 1. Acquire Atomic Database Precondition Lock (prevent duplicate payouts / race conditions)
     let itemDoc: any = null;
     let itemType: "tip" | "paylink" | "request" = "tip";

@@ -128,7 +128,7 @@ export function ConnectWalletButton({
           type="button"
           onClick={handleConnect}
           disabled={connecting}
-          className={`inline-flex items-center justify-center gap-2 rounded-xl bg-[#FAF6EE] hover:bg-white text-brown-950 border border-butter-300 font-semibold transition-all active:scale-[0.99] shadow-subtle cursor-pointer disabled:opacity-60 whitespace-nowrap ${
+          className={`inline-flex items-center justify-center gap-2 rounded-xl bg-butter-100 hover:bg-white text-brown-950 border border-butter-300 font-semibold transition-all active:scale-[0.99] shadow-subtle cursor-pointer disabled:opacity-60 whitespace-nowrap ${
             fullWidth
               ? "w-full py-2.5 px-3 text-xs"
               : compact
@@ -155,7 +155,7 @@ export function ConnectWalletButton({
           } ${
             networkMismatch
               ? "bg-amber-50 text-amber-900 border-amber-300 hover:bg-amber-100"
-              : "bg-[#FAF6EE] text-brown-950 border-butter-300 hover:bg-white"
+              : "bg-butter-100 text-brown-950 border-butter-300 hover:bg-white"
           }`}
           title={walletName || "Connected Zcash Wallet"}
         >

@@ -260,7 +260,7 @@ export function InvoiceReceiptCard({
   };
 
   return (
-    <div className="p-4 bg-gradient-to-b from-butter-50 to-white rounded-2xl border border-butter-300 text-left space-y-3.5 shadow-subtle animate-in fade-in">
+    <div className="p-4 bg-white rounded-2xl border border-butter-300 text-left space-y-3.5 shadow-subtle animate-in fade-in">
       {/* Receipt Header Badge */}
       <div className="flex items-center justify-between pb-2 border-b border-butter-200">
         <div className="flex items-center gap-2">

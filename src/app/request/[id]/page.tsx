@@ -8,9 +8,12 @@ import {
   Loader2,
   XCircle,
   AlertCircle,
+  ArrowRightLeft,
 } from "lucide-react";
 import { QRDisplay } from "@/components/ui/QRDisplay";
 import { Button } from "@/components/ui/Button";
+import { CrossChainPayPanel } from "@/components/ui/CrossChainPayPanel";
+import { ZcashLogo } from "@/components/ui/CryptoLogos";
 import {
   ConfirmedPayoutBreakdown,
   ManualTxidAccordion,
@@ -34,6 +37,7 @@ export default function RequestDetailsPage() {
   const [submittedTxid, setSubmittedTxid] = useState("");
   const [isSubmittingManual, setIsSubmittingManual] = useState(false);
   const [manualError, setManualError] = useState<string | null>(null);
+  const [payMethod, setPayMethod] = useState<"zec" | "cross_chain">("zec");
   const [currentUsername, setCurrentUsername] = useState<string | null>(null);
   const [isAuthChecked, setIsAuthChecked] = useState(false);
 
@@ -324,52 +328,94 @@ export default function RequestDetailsPage() {
               </div>
             ) : (
               <>
-                {request.escrowDepositAddress ? (
-                  <QRDisplay
-                    value={buildZip321Uri({
-                      address: request.escrowDepositAddress,
-                      amountZec: request.amountZec,
-                      memo: request.memo || `VeilX Payment Request #${requestId}`,
-                    })}
-                    address={request.escrowDepositAddress}
+                {/* Currency Switcher: ZEC vs Cross-Chain */}
+                <div className="grid grid-cols-2 gap-2 p-1 bg-butter-50 border border-butter-200 rounded-2xl">
+                  <button
+                    type="button"
+                    onClick={() => setPayMethod("zec")}
+                    className={`py-2.5 px-3 rounded-xl text-xs font-semibold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                      payMethod === "zec"
+                        ? "bg-brown-900 text-white shadow-subtle"
+                        : "text-brown-700 hover:bg-butter-100"
+                    }`}
+                  >
+                    <ZcashLogo className="w-4 h-4 shrink-0" />
+                    <span>ZEC</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPayMethod("cross_chain")}
+                    className={`py-2.5 px-3 rounded-xl text-xs font-semibold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                      payMethod === "cross_chain"
+                        ? "bg-brown-900 text-white shadow-subtle"
+                        : "text-brown-700 hover:bg-butter-100"
+                    }`}
+                  >
+                    <ArrowRightLeft className="w-3.5 h-3.5 shrink-0" />
+                    <span>Cross-Chain</span>
+                  </button>
+                </div>
+
+                {payMethod === "cross_chain" ? (
+                  <CrossChainPayPanel
+                    entityType="request"
+                    entityId={requestId}
                     amountZec={request.amountZec}
-                    memo={request.memo}
-                    onPaymentConfirmed={async (txid) => {
-                      try {
-                        setSubmittedTxid(txid);
-                        setIsSettling(true);
-                        const res = await fetch(`/api/requests/${requestId}/settle`, {
-                          method: "POST",
-                          headers: { "Content-Type": "application/json" },
-                          body: JSON.stringify({ paidTxid: txid }),
-                        });
-                        const data = await res.json().catch(() => ({}));
-                        if (res.ok && data.success && data.request) {
-                          setRequestData(data.request);
-                        }
-                      } catch (e: any) {
-                        console.warn("Failed to notify server of request settlement:", e);
-                      }
+                    onSettled={(txid) => {
+                      setSubmittedTxid(txid);
+                      setIsSettling(true);
                     }}
                   />
                 ) : (
-                  <div className="p-8 bg-butter-50 border border-butter-200 rounded-2xl flex flex-col items-center justify-center text-center space-y-2.5">
-                    <Loader2 className="w-6 h-6 animate-spin text-brown-700" />
-                    <p className="text-xs font-semibold text-brown-900">Preparing payment details...</p>
-                  </div>
-                )}
+                  <>
+                    {request.escrowDepositAddress ? (
+                      <QRDisplay
+                        value={buildZip321Uri({
+                          address: request.escrowDepositAddress,
+                          amountZec: request.amountZec,
+                          memo: request.memo || `VeilX Payment Request #${requestId}`,
+                        })}
+                        address={request.escrowDepositAddress}
+                        amountZec={request.amountZec}
+                        memo={request.memo}
+                        onPaymentConfirmed={async (txid) => {
+                          try {
+                            setSubmittedTxid(txid);
+                            setIsSettling(true);
+                            const res = await fetch(`/api/requests/${requestId}/settle`, {
+                              method: "POST",
+                              headers: { "Content-Type": "application/json" },
+                              body: JSON.stringify({ paidTxid: txid }),
+                            });
+                            const data = await res.json().catch(() => ({}));
+                            if (res.ok && data.success && data.request) {
+                              setRequestData(data.request);
+                            }
+                          } catch (e: any) {
+                            console.warn("Failed to notify server of request settlement:", e);
+                          }
+                        }}
+                      />
+                    ) : (
+                      <div className="p-8 bg-butter-50 border border-butter-200 rounded-2xl flex flex-col items-center justify-center text-center space-y-2.5">
+                        <Loader2 className="w-6 h-6 animate-spin text-brown-700" />
+                        <p className="text-xs font-semibold text-brown-900">Preparing payment details...</p>
+                      </div>
+                    )}
 
-                <ManualTxidAccordion
-                  value={manualTxid}
-                  onChange={(val) => {
-                    setManualTxid(val);
-                    setManualError(null);
-                  }}
-                  onSubmit={handleManualSettle}
-                  isSubmitting={isSubmittingManual}
-                  error={manualError}
-                  buttonLabel="Confirm Payment"
-                />
+                    <ManualTxidAccordion
+                      value={manualTxid}
+                      onChange={(val) => {
+                        setManualTxid(val);
+                        setManualError(null);
+                      }}
+                      onSubmit={handleManualSettle}
+                      isSubmitting={isSubmittingManual}
+                      error={manualError}
+                      buttonLabel="Confirm Payment"
+                    />
+                  </>
+                )}
               </>
             )}
 

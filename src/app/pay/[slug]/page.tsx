@@ -7,9 +7,12 @@ import {
   ShieldCheck,
   Loader2,
   AlertCircle,
+  ArrowRightLeft,
 } from "lucide-react";
 import { QRDisplay } from "@/components/ui/QRDisplay";
 import { Button } from "@/components/ui/Button";
+import { CrossChainPayPanel } from "@/components/ui/CrossChainPayPanel";
+import { ZcashLogo } from "@/components/ui/CryptoLogos";
 import {
   ConfirmedPayoutBreakdown,
   ManualTxidAccordion,
@@ -31,6 +34,7 @@ export default function PayLinkInvoicePage() {
   const [copiedTxid, setCopiedTxid] = useState(false);
   const [isSubmittingManual, setIsSubmittingManual] = useState(false);
   const [manualError, setManualError] = useState<string | null>(null);
+  const [payMethod, setPayMethod] = useState<"zec" | "cross_chain">("zec");
 
   const { formatZecToUsd } = useZecPrice();
 
@@ -209,6 +213,46 @@ export default function PayLinkInvoicePage() {
               </div>
             </div>
 
+            {/* Currency Switcher: ZEC vs Cross-Chain */}
+            <div className="grid grid-cols-2 gap-2 p-1 bg-butter-50 border border-butter-200 rounded-2xl">
+              <button
+                type="button"
+                onClick={() => setPayMethod("zec")}
+                className={`py-2.5 px-3 rounded-xl text-xs font-semibold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                  payMethod === "zec"
+                    ? "bg-brown-900 text-white shadow-subtle"
+                    : "text-brown-700 hover:bg-butter-100"
+                }`}
+              >
+                <ZcashLogo className="w-4 h-4 shrink-0" />
+                <span>ZEC</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setPayMethod("cross_chain")}
+                className={`py-2.5 px-3 rounded-xl text-xs font-semibold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                  payMethod === "cross_chain"
+                    ? "bg-brown-900 text-white shadow-subtle"
+                    : "text-brown-700 hover:bg-butter-100"
+                }`}
+              >
+                <ArrowRightLeft className="w-3.5 h-3.5 shrink-0" />
+                <span>Cross-Chain</span>
+              </button>
+            </div>
+
+            {payMethod === "cross_chain" ? (
+              <CrossChainPayPanel
+                entityType="paylink"
+                entityId={slug}
+                amountZec={invoice.amountZec}
+                onSettled={(txid) => {
+                  setSubmittedTxid(txid);
+                  setIsSettling(true);
+                }}
+              />
+            ) : (
+            <>
             {invoice.escrowDepositAddress ? (
               <QRDisplay
                 value={buildZip321Uri({
@@ -255,6 +299,8 @@ export default function PayLinkInvoicePage() {
               error={manualError}
               buttonLabel="Confirm Invoice Payment"
             />
+            </>
+            )}
 
             <p className="text-[11px] text-brown-500 text-center">
               No VeilX account needed to pay.

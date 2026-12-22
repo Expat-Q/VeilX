@@ -41,6 +41,7 @@ import {
 } from "@/types/swap";
 import { EvmAssetDropdown } from "@/components/ui/EvmAssetDropdown";
 import { EvmWalletCard } from "@/components/ui/EvmWalletCard";
+import { RefundAddressField, isValidEvmAddress } from "@/components/ui/RefundAddressField";
 import { ZcashLogo } from "@/components/ui/CryptoLogos";
 import {
   sendEvmPayment,
@@ -93,9 +94,21 @@ export function TipModal({ isOpen, onClose, onSuccess, inline = false }: TipModa
 
   // Multi-Currency / Cross-chain Payment State
   const [payMethod, setPayMethod] = useState<"zec" | "cross_chain">("zec");
-  const [selectedTokenId, setSelectedTokenId] = useState<string>("usdc-base");
+  const [selectedTokenId, setSelectedTokenId] = useState<string>("usdt-bsc");
   const [swapOrder, setSwapOrder] = useState<SwapOrder | null>(null);
   const [swapStep, setSwapStep] = useState<"READY" | "PROMPTING" | "REVERTED" | "CONVERTING" | "SETTLED">("READY");
+  const [liveCrossChainQuote, setLiveCrossChainQuote] = useState<{
+    amountOutZec: number;
+    minAmountOutZec: number;
+    amountInUsd: number;
+    amountOutUsd: number;
+    appFeeBps: number;
+    confidential: boolean;
+    timeEstimateSeconds: number;
+  } | null>(null);
+  const [isLoadingQuote, setIsLoadingQuote] = useState(false);
+  const [quoteError, setQuoteError] = useState<string | null>(null);
+  const [refundAddress, setRefundAddress] = useState<string>("");
   const [evmTxHashInput, setEvmTxHashInput] = useState("");
   const [walletAddress, setWalletAddress] = useState<string | null>(null);
   const [walletChainId, setWalletChainId] = useState<number | null>(null);
@@ -166,6 +179,9 @@ export function TipModal({ isOpen, onClose, onSuccess, inline = false }: TipModa
     let zec = 0;
     if (token.symbol === "USDC" || token.symbol === "USDT") {
       zec = deposit / (effectiveZecPrice * buffer);
+    } else if (token.symbol === "BNB") {
+      const bnbPrice = 650;
+      zec = (deposit * bnbPrice) / (effectiveZecPrice * buffer);
     } else if (token.symbol === "ETH") {
       const ethPrice = 2800; // estimated ETH price
       zec = (deposit * ethPrice) / (effectiveZecPrice * buffer);
@@ -174,10 +190,64 @@ export function TipModal({ isOpen, onClose, onSuccess, inline = false }: TipModa
   };
 
   const getEffectiveZecAmount = (): string => {
-    return payMethod === "cross_chain"
-      ? calculateZecFromToken(tokenDepositAmount, selectedToken)
-      : amountZec;
+    if (payMethod === "cross_chain") {
+      if (liveCrossChainQuote?.amountOutZec && liveCrossChainQuote.amountOutZec > 0) {
+        return liveCrossChainQuote.amountOutZec.toFixed(4);
+      }
+      return calculateZecFromToken(tokenDepositAmount, selectedToken);
+    }
+    return amountZec;
   };
+
+  // Debounced live NEAR Confidential Intents quote preview when Cross-Chain is selected
+  useEffect(() => {
+    if (payMethod !== "cross_chain" || step !== 2) return;
+    const amt = parseFloat(tokenDepositAmount || "0");
+    if (!Number.isFinite(amt) || amt <= 0) {
+      setLiveCrossChainQuote(null);
+      setQuoteError(null);
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      setIsLoadingQuote(true);
+      setQuoteError(null);
+      try {
+        const res = await fetch("/api/intents/quote", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
+          body: JSON.stringify({
+            dry: true,
+            tokenId: selectedTokenId,
+            amountInput: amt,
+            refundAddress: walletAddress || undefined,
+          }),
+        });
+        const data = await res.json();
+        if (!controller.signal.aborted) {
+          if (res.ok && data.success && data.quote) {
+            setLiveCrossChainQuote(data.quote);
+          } else {
+            setLiveCrossChainQuote(null);
+            setQuoteError(data.error || "Unable to fetch live quote.");
+          }
+        }
+      } catch (err: any) {
+        if (err?.name !== "AbortError" && !controller.signal.aborted) {
+          setLiveCrossChainQuote(null);
+        }
+      } finally {
+        if (!controller.signal.aborted) setIsLoadingQuote(false);
+      }
+    }, 350);
+
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [payMethod, step, tokenDepositAmount, selectedTokenId, walletAddress]);
 
   // Handle typing and deleting in real-time (searches by display name or @username)
   const handleInputChange = (value: string) => {
@@ -307,16 +377,62 @@ export function TipModal({ isOpen, onClose, onSuccess, inline = false }: TipModa
     setErrorNotice(null);
   };
 
-  // Step 3 -> Step 4: Create tip and, if cross-chain, create swap quote
+  // Step 3 -> Step 4: Create tip and, if cross-chain, create NEAR Confidential Intents quote
   const handleConfirmTip = async () => {
     if (!selectedUser) return;
     setIsSearching(true);
     setErrorNotice(null);
 
     try {
+      if (payMethod === "cross_chain") {
+        let refundAddr = isValidEvmAddress(refundAddress) ? refundAddress.trim() : walletAddress;
+        if (!refundAddr) {
+          if (hasInjectedProvider()) {
+            const conn = await connectInjectedWallet();
+            refundAddr = conn.address;
+            setWalletAddress(conn.address);
+            setWalletChainId(conn.chainId);
+            setRefundAddress(conn.address);
+          } else {
+            setErrorNotice("Enter a valid 0x refund address (or connect an EVM wallet) before creating a cross-chain tip.");
+            setIsSearching(false);
+            return;
+          }
+        }
+
+        const res = await fetch("/api/intents/quote", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            dry: false,
+            tokenId: selectedTokenId,
+            amountInput: parseFloat(tokenDepositAmount),
+            recipientUsername: selectedUser.username,
+            refundAddress: refundAddr,
+            isAnonymous,
+            memo,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success || !data.order) {
+          setErrorNotice(data.error || "Failed to create cross-chain intent quote.");
+          setIsSearching(false);
+          return;
+        }
+
+        setCreatedTipId(data.tipId || data.order.tipId);
+        setGeneratedEscrowAddress(data.order.targetZecAddress);
+        setSwapOrder(data.order);
+        setSwapStep("READY");
+        setWalletTxHash(null);
+        setStep(4);
+        setIsSearching(false);
+        return;
+      }
+
       const effectiveZec = getEffectiveZecAmount();
 
-      // 1. Create base escrow tip record
+      // 1. Create base escrow tip record (Native ZEC)
       const res = await fetch("/api/tips", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -339,13 +455,6 @@ export function TipModal({ isOpen, onClose, onSuccess, inline = false }: TipModa
       const escrowAddress = data.tip.escrowDepositAddress || data.tip.escrowAddress;
       setCreatedTipId(tipId);
       setGeneratedEscrowAddress(escrowAddress);
-
-      // 2. Legacy SideShift cross-chain swaps retired (migrating to NEAR Confidential Intents)
-      if (payMethod === "cross_chain") {
-        setErrorNotice("Cross-chain tipping is migrating to NEAR Confidential Intents. Please send with ZEC.");
-        setIsSearching(false);
-        return;
-      }
 
       setStep(4);
       setIsSearching(false);
@@ -379,11 +488,12 @@ export function TipModal({ isOpen, onClose, onSuccess, inline = false }: TipModa
         }
       }
 
-      // Trigger the EVM transaction in the connected browser wallet
+      // Trigger the EVM transaction in the connected browser wallet (exact BigInt units for 18-dec BSC)
       const txHash = await sendEvmPayment({
         token: orderToPay.fromToken,
         depositVaultAddress: orderToPay.depositAddress,
         depositAmount: orderToPay.depositAmount,
+        depositAmountUnits: orderToPay.depositAmountUnits,
         fromAddress: payerAddress,
       });
 
@@ -477,14 +587,52 @@ export function TipModal({ isOpen, onClose, onSuccess, inline = false }: TipModa
     return () => clearInterval(interval);
   }, [step, payMethod, createdTipId, onSuccess]);
 
-  // Legacy SideShift cross-chain swap handlers retired (migrating to NEAR Confidential Intents)
+  // NEAR Confidential Intents live status polling & deposit hint submission
   const handleRefreshSwapStatus = async () => {
-    setErrorNotice("Legacy SideShift swaps have been retired. Cross-chain payments are migrating to NEAR Confidential Intents.");
+    if (!swapOrder?.orderId) return;
+    try {
+      const res = await fetch(`/api/intents/status?orderId=${encodeURIComponent(swapOrder.orderId)}`);
+      const data = await res.json();
+      if (res.ok && data.success && data.order) {
+        if (data.order.status === "SETTLED") {
+          if (crossChainPollIntervalRef.current) {
+            clearInterval(crossChainPollIntervalRef.current);
+            crossChainPollIntervalRef.current = null;
+          }
+          setSwapStep("SETTLED");
+          setConfirmedTxid(data.order.settlementZecTxid || walletTxHash || null);
+          if (onSuccess) onSuccess({ id: data.order.tipId, fundingTxid: data.order.settlementZecTxid });
+          setStep(5);
+        } else if (data.order.status === "CONVERTING" || data.order.status === "DETECTED") {
+          setSwapStep("CONVERTING");
+        } else if (data.order.status === "FAILED" || data.order.status === "REFUNDED") {
+          setSwapStep("REVERTED");
+          setErrorNotice("Cross-chain swap did not complete. Funds will be refunded to your wallet.");
+        }
+      }
+    } catch {
+      // silent retry on next poll
+    }
   };
 
-  const handleSettleCrossChain = async (_customTxid?: string) => {
-    setErrorNotice("Legacy SideShift swaps have been retired. Cross-chain payments are migrating to NEAR Confidential Intents.");
-    setSwapStep("REVERTED");
+  const handleSettleCrossChain = async (customTxid?: string) => {
+    if (!swapOrder?.orderId) return;
+    const txHash = (customTxid || evmTxHashInput || walletTxHash || "").trim();
+    if (txHash) {
+      await fetch("/api/intents/status", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ orderId: swapOrder.orderId, depositTxHash: txHash }),
+      }).catch(() => {});
+    }
+    setSwapStep("CONVERTING");
+    await handleRefreshSwapStatus();
+    if (crossChainPollIntervalRef.current) {
+      clearInterval(crossChainPollIntervalRef.current);
+    }
+    crossChainPollIntervalRef.current = setInterval(() => {
+      handleRefreshSwapStatus();
+    }, 4500);
   };
 
   const handleReset = () => {
@@ -500,8 +648,10 @@ export function TipModal({ isOpen, onClose, onSuccess, inline = false }: TipModa
     setMemo("");
     setIsAnonymous(true);
     setPayMethod("zec");
-    setSelectedTokenId("usdc-base");
+    setSelectedTokenId("usdt-bsc");
     setSwapOrder(null);
+    setLiveCrossChainQuote(null);
+    setQuoteError(null);
     setSwapStep("READY");
     setGeneratedEscrowAddress(null);
     setCreatedTipId(null);
@@ -777,14 +927,15 @@ export function TipModal({ isOpen, onClose, onSuccess, inline = false }: TipModa
 
               <button
                 type="button"
-                disabled
-                className="py-2.5 px-3 rounded-xl text-xs font-semibold transition-all flex items-center justify-center gap-1.5 whitespace-nowrap opacity-65 cursor-not-allowed text-brown-500 bg-butter-50"
+                onClick={() => setPayMethod("cross_chain")}
+                className={`py-2.5 px-3 rounded-xl text-xs font-semibold transition-all flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer ${
+                  payMethod === "cross_chain"
+                    ? "bg-brown-900 text-white shadow-subtle"
+                    : "text-brown-700 hover:bg-butter-100"
+                }`}
               >
                 <ArrowRightLeft className="w-3.5 h-3.5 shrink-0" />
                 <span>Cross-Chain</span>
-                <span className="text-[10px] bg-amber-100 text-amber-800 font-semibold px-1.5 py-0.5 rounded-full shrink-0">
-                  Soon
-                </span>
               </button>
             </div>
           </div>
@@ -817,26 +968,84 @@ export function TipModal({ isOpen, onClose, onSuccess, inline = false }: TipModa
                 }}
               />
 
-              {/* Conversion Estimate Box */}
-              <div className="p-3 bg-white border border-amber-200 rounded-2xl flex items-center justify-between text-xs shadow-subtle">
-                <div>
-                  <span className="text-[11px] text-brown-500 block">Deposit Amount:</span>
-                  <p className="font-mono font-bold text-brown-950 text-sm">
+              {/* Live NEAR Intents Quote & Fee Breakdown (100% live — zero hardcoded rates) */}
+              <div className="p-3.5 bg-white border border-butter-300 rounded-2xl space-y-2 text-xs shadow-subtle">
+                <div className="flex items-center justify-between">
+                  <span className="text-brown-500">You send</span>
+                  <span className="font-mono font-bold text-brown-950">
                     {tokenDepositAmount || "0"} {selectedToken.symbol}
-                  </p>
+                    {liveCrossChainQuote?.amountInUsd ? (
+                      <span className="text-brown-500 font-normal ml-1">
+                        (${liveCrossChainQuote.amountInUsd.toFixed(2)})
+                      </span>
+                    ) : null}
+                  </span>
                 </div>
-                <div className="text-right">
-                  <span className="text-[11px] text-brown-500 block">Recipient Receives:</span>
-                  <p className="font-mono font-bold text-emerald-700 text-sm">
-                    ≈ {calculateZecFromToken(tokenDepositAmount, selectedToken)} Shielded ZEC
-                  </p>
+
+                <div className="flex items-center justify-between">
+                  <span className="text-brown-500">Recipient receives</span>
+                  <span className="font-mono font-bold text-emerald-700 text-sm">
+                    {isLoadingQuote
+                      ? "Fetching live quote..."
+                      : liveCrossChainQuote
+                      ? `≈ ${liveCrossChainQuote.amountOutZec.toFixed(5)} ZEC`
+                      : "—"}
+                  </span>
                 </div>
+
+                {liveCrossChainQuote && !isLoadingQuote && (
+                  <div className="pt-2 border-t border-butter-200 space-y-1.5 text-[11px]">
+                    <div className="flex items-center justify-between text-brown-600">
+                      <span>Min guaranteed (after slippage)</span>
+                      <span className="font-mono font-semibold text-brown-900">
+                        {liveCrossChainQuote.minAmountOutZec.toFixed(5)} ZEC
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between text-brown-600">
+                      <span>
+                        Est. swap &amp; network fee
+                        {liveCrossChainQuote.appFeeBps > 0
+                          ? ` (incl. ${(liveCrossChainQuote.appFeeBps / 100).toFixed(2)}% service fee)`
+                          : ""}
+                      </span>
+                      <span className="font-mono font-semibold text-brown-900">
+                        {liveCrossChainQuote.amountInUsd > liveCrossChainQuote.amountOutUsd
+                          ? `~$${(liveCrossChainQuote.amountInUsd - liveCrossChainQuote.amountOutUsd).toFixed(2)}`
+                          : "~$0.00"}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between text-brown-600">
+                      <span>Estimated arrival</span>
+                      <span className="font-mono font-semibold text-brown-900">
+                        ~{Math.max(1, Math.ceil(liveCrossChainQuote.timeEstimateSeconds / 60))} min
+                      </span>
+                    </div>
+                  </div>
+                )}
               </div>
 
-              {/* Prominent Label as explicitly required */}
-              <div className="flex items-center gap-1.5 text-[11px] font-bold text-brown-800 bg-white/70 px-2.5 py-1.5 rounded-xl border border-amber-200">
+              {quoteError && (
+                <div className="p-2.5 bg-rose-50 border border-rose-200 rounded-xl text-[11px] text-rose-700 font-medium flex items-center gap-1.5">
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0 text-rose-600" />
+                  <span>{quoteError}</span>
+                </div>
+              )}
+
+              {/* Editable Refund Address (works for Noir Incognito & Mobile QR payers) */}
+              <RefundAddressField
+                value={refundAddress}
+                onChange={setRefundAddress}
+                connectedWalletAddress={walletAddress}
+                tokenSymbol={selectedToken.symbol}
+                networkName={selectedToken.networkName}
+              />
+
+              {/* Honest Privacy & Routing Label */}
+              <div className="flex items-center gap-1.5 text-[11px] font-medium text-brown-700 bg-butter-50 px-3 py-2 rounded-xl border border-butter-200">
                 <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                <span>Private tip powered by Zcash + cross-chain settlement</span>
+                <span>
+                  Private swap via NEAR Confidential Intents · Shielded on Zcash when claimed
+                </span>
               </div>
             </div>
           )}
@@ -846,10 +1055,20 @@ export function TipModal({ isOpen, onClose, onSuccess, inline = false }: TipModa
               value={tokenDepositAmount}
               onChange={setTokenDepositAmount}
               currencySymbol={selectedToken.symbol}
-              label={`Deposit Amount (${selectedToken.symbol})`}
-              step={selectedToken.symbol === "ETH" ? "0.0001" : "0.5"}
-              presets={selectedToken.symbol === "ETH" ? [0.002, 0.005, 0.01, 0.02] : [5, 10, 25, 50]}
-              customSubtext={`Delivers ≈ ${calculateZecFromToken(tokenDepositAmount, selectedToken)} Shielded ZEC`}
+              label={`Amount (${selectedToken.symbol})`}
+              step={selectedToken.symbol === "ETH" || selectedToken.symbol === "BNB" ? "0.001" : "1"}
+              presets={
+                selectedToken.symbol === "ETH"
+                  ? [0.001, 0.002, 0.005, 0.01]
+                  : selectedToken.symbol === "BNB"
+                  ? [0.005, 0.01, 0.02, 0.05]
+                  : [2, 5, 10, 25]
+              }
+              customSubtext={
+                liveCrossChainQuote
+                  ? `Delivers ≈ ${liveCrossChainQuote.amountOutZec.toFixed(4)} ZEC · Min $2 USD`
+                  : `Minimum cross-chain tip is $2 USD`
+              }
             />
           ) : (
             <AmountInput
@@ -888,7 +1107,11 @@ export function TipModal({ isOpen, onClose, onSuccess, inline = false }: TipModa
               className="w-2/3 gap-2"
               disabled={
                 payMethod === "cross_chain"
-                  ? !tokenDepositAmount || parseFloat(tokenDepositAmount) <= 0
+                  ? !tokenDepositAmount ||
+                    parseFloat(tokenDepositAmount) <= 0 ||
+                    isLoadingQuote ||
+                    Boolean(quoteError) ||
+                    !liveCrossChainQuote
                   : !amountZec || parseFloat(amountZec) < 0.0002
               }
             >
@@ -1114,9 +1337,9 @@ export function TipModal({ isOpen, onClose, onSuccess, inline = false }: TipModa
                       <div className="p-2 bg-white rounded-xl border border-butter-200">
                         <QRCodeSVG
                           value={
-                            swapOrder.fromToken.symbol === "ETH"
-                              ? `ethereum:${swapOrder.depositAddress}@${swapOrder.fromToken.chainId}?value=${Math.floor(swapOrder.depositAmount * 1e18)}`
-                              : `ethereum:${swapOrder.fromToken.contractAddress}@${swapOrder.fromToken.chainId}/transfer?address=${swapOrder.depositAddress}&uint256=${Math.floor(swapOrder.depositAmount * 10 ** swapOrder.fromToken.decimals)}`
+                            !swapOrder.fromToken.contractAddress
+                              ? `ethereum:${swapOrder.depositAddress}@${swapOrder.fromToken.chainId}?value=${swapOrder.depositAmountUnits || "0"}`
+                              : `ethereum:${swapOrder.fromToken.contractAddress}@${swapOrder.fromToken.chainId}/transfer?address=${swapOrder.depositAddress}&uint256=${swapOrder.depositAmountUnits || "0"}`
                           }
                           size={150}
                           bgColor="transparent"
@@ -1164,12 +1387,12 @@ export function TipModal({ isOpen, onClose, onSuccess, inline = false }: TipModa
                     )}
                     <span>
                       {isSendingWalletTx || swapStep === "PROMPTING"
-                        ? "1. Signing in Wallet"
+                        ? "1. Signing..."
                         : swapStep === "REVERTED"
-                        ? "1. Payment Reverted"
+                        ? "1. Reverted"
                         : swapStep === "CONVERTING" || swapStep === "SETTLED"
-                        ? "1. EVM Paid ✓"
-                        : "1. EVM Payment"}
+                        ? "1. Paid ✓"
+                        : "1. Wallet Pay"}
                     </span>
                   </div>
 
@@ -1191,10 +1414,10 @@ export function TipModal({ isOpen, onClose, onSuccess, inline = false }: TipModa
                     )}
                     <span>
                       {swapStep === "CONVERTING"
-                        ? "2. Solver Swapping..."
+                        ? "2. Swapping..."
                         : swapStep === "SETTLED"
                         ? "2. Swapped ✓"
-                        : "2. Solver Swap"}
+                        : "2. Private Swap"}
                     </span>
                   </div>
 
@@ -1210,12 +1433,14 @@ export function TipModal({ isOpen, onClose, onSuccess, inline = false }: TipModa
                     ) : (
                       <ShieldCheck className="w-3.5 h-3.5" />
                     )}
-                    <span>{swapStep === "SETTLED" ? "3. Shielded Escrow ✓" : "3. Shielded ZEC"}</span>
+                    <span>{swapStep === "SETTLED" ? "3. Ready to Claim ✓" : "3. VeilX Escrow"}</span>
                   </div>
                 </div>
 
-                <p className="text-[10px] text-brown-500 text-center">
-                  Once your {swapOrder.fromToken.symbol} transaction completes, the solver automatically escrows {swapOrder.zecAmount} Shielded ZEC into the creator&apos;s private pool.
+                <p className="text-[11px] text-brown-500 text-center leading-relaxed">
+                  Once your {swapOrder.fromToken.symbol} payment confirms, NEAR Intents delivers{" "}
+                  <strong className="text-brown-800">{swapOrder.zecAmount.toFixed(5)} ZEC</strong> into VeilX escrow.{" "}
+                  @{selectedUser.username} can then claim it privately to a shielded ZEC wallet or Nigerian bank.
                 </p>
               </div>
 

@@ -19,10 +19,12 @@ import {
   Shield,
   ArrowDownLeft,
   ArrowUpRight,
+  Building2,
 } from "lucide-react";
 import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
+import { BankCashoutPanel } from "@/components/modals/BankCashoutPanel";
 import { connectBrowserWallet, isMobileDevice } from "@/lib/wallet";
 import { truncateAddress, getZcashExplorerUrl } from "@/lib/utils";
 import { useZecPrice } from "@/lib/price-service";
@@ -193,7 +195,16 @@ export function ClaimModal({
     }
   }, [isOpen, tip?.recipientShieldedUa]);
 
-  const { formatZecToUsd } = useZecPrice();
+  const [claimDestination, setClaimDestination] = useState<"zec" | "bank">("zec");
+  const [activeBankOrder, setActiveBankOrder] = useState<{
+    orderId: string;
+    pajOrderId: string;
+    bankName: string;
+    accountName: string;
+    estimatedNgn: number;
+    status?: string;
+  } | null>(null);
+  const { priceUsd: zecPriceUsd, formatZecToUsd } = useZecPrice();
 
   const isLockedAddress = Boolean(tip?.recipientShieldedUa);
   const activeTotalZec = tip?.amountZec || 0;
@@ -228,6 +239,8 @@ export function ClaimModal({
     setIsEditingAddress(false);
     setOutflowTxid(null);
     setPayoutOpid(null);
+    setClaimDestination("zec");
+    setActiveBankOrder(null);
   };
 
   const handleFullClose = () => {
@@ -279,15 +292,22 @@ export function ClaimModal({
     }
   };
 
-  const handleClaim = async () => {
-    if (!recipientAddress.trim() || !tip) return;
+  const handleClaim = async (destinationOverride?: string, bankOrderId?: string) => {
+    if (!tip) return;
 
-    if (addressValidation?.isNetworkMismatch) {
+    const targetAddr = (destinationOverride || recipientAddress).trim();
+    if (!targetAddr) return;
+
+    const targetValidation = destinationOverride
+      ? validateZcashAddressFull(targetAddr, activeZcashNetwork)
+      : addressValidation;
+
+    if (targetValidation?.isNetworkMismatch) {
       setInlineNotice("Network Mismatch: You cannot withdraw mainnet funds to a testnet address.");
       return;
     }
-    if (addressValidation && !addressValidation.isValid) {
-      setInlineNotice(addressValidation.error || "Please enter a valid Zcash address.");
+    if (targetValidation && !targetValidation.isValid) {
+      setInlineNotice(targetValidation.error || "Please enter a valid Zcash address.");
       return;
     }
 
@@ -372,20 +392,24 @@ export function ClaimModal({
       // Runs on the user's browser Web Worker (8-thread Rayon SIMD) so proving takes ~4-12s
       // and never blocks the Node.js server event loop.
       const supportsClientProver =
-        addressValidation?.type === "unified" && typeof Worker !== "undefined";
+        targetValidation?.type === "unified" && typeof Worker !== "undefined";
 
       if (supportsClientProver) {
         setClaimState("PREPARING");
         setProverStage("INIT");
         setProverPercent(15);
-        setProverMessage("Preparing zero-knowledge escrow transaction...");
+        setProverMessage(
+          bankOrderId
+            ? "Preparing shielded transfer to Paj Cash..."
+            : "Preparing zero-knowledge escrow transaction..."
+        );
 
         const prepRes = await fetch("/api/escrow/pczt-prepare", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             ...itemPayload,
-            destinationAddress: recipientAddress.trim(),
+            destinationAddress: targetAddr,
           }),
         });
 
@@ -427,7 +451,7 @@ export function ClaimModal({
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({
                 ...itemPayload,
-                destinationAddress: recipientAddress.trim(),
+                destinationAddress: targetAddr,
                 proofBundle: provedBundle,
                 provedResult: provedBundle,
                 pcztParams: prepData.pcztParams,
@@ -438,8 +462,16 @@ export function ClaimModal({
 
             const finalizeData = await finalizeRes.json().catch(() => ({}));
             if (finalizeRes.ok && finalizeData.success) {
+              const finalTxid = finalizeData.txid || finalizeData.claimTxid || finalizeData.forwardTxid || "Broadcasted";
+              if (bankOrderId && /^[0-9a-fA-F]{64}$/.test(finalTxid)) {
+                await fetch("/api/offramp/status", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ orderId: bankOrderId, shieldTxid: finalTxid }),
+                }).catch(() => {});
+              }
               setProverPercent(100);
-              setOutflowTxid(finalizeData.txid || finalizeData.claimTxid || finalizeData.forwardTxid || "Broadcasted");
+              setOutflowTxid(finalTxid);
               setClaimState("SUCCESS");
               if (onClaimSuccess) onClaimSuccess(tip.id);
               return;
@@ -462,20 +494,20 @@ export function ClaimModal({
         res = await fetch(`/api/paylinks/${tip.slug}/retry-forward`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ recipientAddress: recipientAddress.trim() }),
+          body: JSON.stringify({ recipientAddress: targetAddr }),
         });
       } else if (tip.type === "request" || tip.id?.startsWith("req_")) {
         res = await fetch(`/api/requests/${tip.id}/retry-forward`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ recipientAddress: recipientAddress.trim() }),
+          body: JSON.stringify({ recipientAddress: targetAddr }),
         });
       } else {
         res = await fetch(`/api/tips/${tip.id}/claim`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            recipientShieldedAddress: recipientAddress.trim(),
+            recipientShieldedAddress: targetAddr,
           }),
         });
       }
@@ -488,11 +520,19 @@ export function ClaimModal({
       }
 
       if (res.ok && data.success) {
+        const finalTxid = data.claimTxid || data.forwardTxid || "Broadcasted";
+        if (bankOrderId && /^[0-9a-fA-F]{64}$/.test(finalTxid)) {
+          await fetch("/api/offramp/status", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ orderId: bankOrderId, shieldTxid: finalTxid }),
+          }).catch(() => {});
+        }
         setProverPercent(100);
         if (data.status === "PENDING_VERIFICATION") {
           setPayoutOpid(data.payoutOpid || null);
         }
-        setOutflowTxid(data.claimTxid || data.forwardTxid || "Broadcasted");
+        setOutflowTxid(finalTxid);
         setClaimState("SUCCESS");
         if (onClaimSuccess) onClaimSuccess(tip.id);
         return;
@@ -628,6 +668,36 @@ export function ClaimModal({
               </div>
             </div>
 
+            {/* Destination Choice: Shielded ZEC vs Nigerian Bank (NGN) */}
+            {!tip.slug && tip.type !== "request" && !tip.id?.startsWith("req_") && (
+              <div className="grid grid-cols-2 gap-2 p-1 bg-butter-50 border border-butter-200 rounded-2xl">
+                <button
+                  type="button"
+                  onClick={() => setClaimDestination("zec")}
+                  className={`py-2.5 px-3 rounded-xl text-xs font-semibold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                    claimDestination === "zec"
+                      ? "bg-brown-900 text-white shadow-subtle"
+                      : "text-brown-700 hover:bg-butter-100"
+                  }`}
+                >
+                  <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                  <span>Shielded ZEC</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setClaimDestination("bank")}
+                  className={`py-2.5 px-3 rounded-xl text-xs font-semibold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                    claimDestination === "bank"
+                      ? "bg-brown-900 text-white shadow-subtle"
+                      : "text-brown-700 hover:bg-butter-100"
+                  }`}
+                >
+                  <Building2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>Bank (NGN)</span>
+                </button>
+              </div>
+            )}
+
             {/* Inline validation alert */}
             {inlineNotice && (
               <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl flex items-center gap-2 text-xs text-rose-700 font-medium">
@@ -636,6 +706,18 @@ export function ClaimModal({
               </div>
             )}
 
+            {claimDestination === "bank" && !tip.slug && tip.type !== "request" && !tip.id?.startsWith("req_") ? (
+              <BankCashoutPanel
+                tipId={tip.id}
+                netZecAmount={netReceiveZec}
+                zecPriceUsd={zecPriceUsd}
+                onStartBankShielding={async (bankOrder) => {
+                  setActiveBankOrder(bankOrder);
+                  await handleClaim(bankOrder.pajDepositUa, bankOrder.orderId);
+                }}
+              />
+            ) : (
+            <>
             {/* Destination Address */}
             <div className="space-y-2">
               <div className="flex items-center justify-between gap-2">
@@ -741,7 +823,7 @@ export function ClaimModal({
             </div>
 
             <Button
-              onClick={handleClaim}
+              onClick={() => handleClaim()}
               disabled={
                 !recipientAddress.trim() ||
                 activeTotalZec <= MINING_FEE_ZEC ||
@@ -762,6 +844,8 @@ export function ClaimModal({
               </span>
               <ArrowRight className="w-4 h-4" />
             </Button>
+            </>
+            )}
           </div>
         )}
 
@@ -891,6 +975,22 @@ export function ClaimModal({
         {/* ============================================================== */}
         {claimState === "SUCCESS" && (
           <div className="space-y-4 py-2 animate-in fade-in">
+            {activeBankOrder && (
+              <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-2xl flex items-start gap-2.5 text-left">
+                <Building2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                <div className="text-xs space-y-0.5 min-w-0">
+                  <p className="font-bold text-emerald-950">
+                    Naira Payout Initiated — ≈ ₦{activeBankOrder.estimatedNgn.toLocaleString()}
+                  </p>
+                  <p className="text-emerald-800 truncate">
+                    {activeBankOrder.accountName} · {activeBankOrder.bankName}
+                  </p>
+                  <p className="text-[11px] text-emerald-700">
+                    Shielded ZEC sent to Paj Cash. Naira typically arrives in your bank within minutes.
+                  </p>
+                </div>
+              </div>
+            )}
             {payoutOpid && !outflowTxid ? (
               <div className="p-4 bg-amber-50 border border-amber-200 rounded-2xl space-y-2.5 text-center">
                 <div className="w-12 h-12 bg-amber-100 text-amber-800 rounded-2xl mx-auto flex items-center justify-center">
@@ -1106,7 +1206,7 @@ export function ClaimModal({
             {/* Action Buttons: Try Again vs Close */}
             <div className="space-y-2">
               <Button
-                onClick={handleClaim}
+                onClick={() => handleClaim()}
                 variant="primary"
                 className="w-full h-11 text-xs font-bold gap-2 shadow-subtle cursor-pointer"
               >

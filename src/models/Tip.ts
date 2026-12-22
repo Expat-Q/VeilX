@@ -37,6 +37,10 @@ export interface ITip extends Document {
   fundingTxid?: string;
   fundingVout?: number;
   fundingBlockHeight?: number;
+  sourceRail?: "zcash" | "evm_near_intents";
+  nearIntentId?: string;
+  minAcceptableAmountZats?: number;
+  finalizedAmountZats?: number;
   claimTxid?: string;
   payoutOpid?: string;
   payoutSubmittedAt?: Date;
@@ -91,8 +95,6 @@ const TipSchema = new Schema<ITip>(
 
     fundingTxid: {
       type: String,
-      unique: true,
-      sparse: true,
       index: true,
       match: [
         process.env.NODE_ENV === "production"
@@ -102,6 +104,15 @@ const TipSchema = new Schema<ITip>(
       ],
     },
     fundingBlockHeight: { type: Number },
+    sourceRail: {
+      type: String,
+      enum: ["zcash", "evm_near_intents"],
+      default: "zcash",
+      index: true,
+    },
+    nearIntentId: { type: String, index: true },
+    minAcceptableAmountZats: { type: Number },
+    finalizedAmountZats: { type: Number },
     claimTxid: {
       type: String,
       unique: true,
@@ -131,6 +142,12 @@ const TipSchema = new Schema<ITip>(
 TipSchema.index({ recipientXUserId: 1, status: 1 });
 TipSchema.index({ status: 1, expiresAt: 1 });
 TipSchema.index({ status: 1, payoutSubmittedAt: 1 });
+// Composite partial unique index allows NEAR Intents solver-batched Zcash transactions
+// (multiple tips funded in the same txid at distinct vouts) while preventing duplicate outpoint reuse.
+TipSchema.index(
+  { fundingTxid: 1, fundingVout: 1 },
+  { unique: true, partialFilterExpression: { fundingTxid: { $type: "string" } } }
+);
 
 export const Tip: Model<ITip> =
   mongoose.models.Tip || mongoose.model<ITip>("Tip", TipSchema);

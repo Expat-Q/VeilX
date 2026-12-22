@@ -209,7 +209,11 @@ export default function DashboardPage() {
       />
 
       {/* Payment Modals */}
-      <TipModal isOpen={isTipOpen} onClose={() => setIsTipOpen(false)} />
+      <TipModal
+        isOpen={isTipOpen}
+        onClose={() => setIsTipOpen(false)}
+        onSuccess={() => setRefreshKey((k) => k + 1)}
+      />
 
       <RequestModal isOpen={isRequestOpen} onClose={() => setIsRequestOpen(false)} />
 

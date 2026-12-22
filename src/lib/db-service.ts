@@ -158,9 +158,7 @@ export const dbService = {
             recipientUsernameSnapshot: handleRegex,
             recipientXUserId: { $not: /^\d+$/ },
           });
-          if (!userId) {
-            orClauses.push({ senderUsernameSnapshot: handleRegex });
-          }
+          orClauses.push({ senderUsernameSnapshot: handleRegex });
         }
         if (orClauses.length > 0) {
           if (filter.$and) {
@@ -219,17 +217,22 @@ export const dbService = {
       }
 
       // Redact sender metadata on anonymous tips for anyone other than the sender themselves
+      const cleanViewerHandle = username ? username.replace(/^@+/, "").trim().toLowerCase() : "";
       const sanitizedTips = (tips || []).map((t: any) => {
-        if (t.isAnonymous) {
-          const isViewerSender = Boolean(userId && t.senderUserId && String(t.senderUserId) === String(userId));
-          if (!isViewerSender) {
-            const copy = { ...t };
-            delete copy.senderUserId;
-            delete copy.senderUsernameSnapshot;
-            return copy;
-          }
+        const senderSnapLower = (t.senderUsernameSnapshot || "").replace(/^@+/, "").trim().toLowerCase();
+        const isViewerSender = Boolean(
+          (userId && t.senderUserId && String(t.senderUserId) === String(userId)) ||
+            (cleanViewerHandle && senderSnapLower && senderSnapLower === cleanViewerHandle)
+        );
+        const copy = { ...t, isViewerSender };
+        if (copy.senderUserId) {
+          copy.senderUserId = String(copy.senderUserId);
         }
-        return t;
+        if (t.isAnonymous && !isViewerSender) {
+          delete copy.senderUserId;
+          delete copy.senderUsernameSnapshot;
+        }
+        return copy;
       });
       return sanitizedTips;
     } catch (e) {

@@ -17,6 +17,8 @@ export async function GET() {
         authenticated: true,
         user: {
           ...sessionUser,
+          id: String(dbUser._id),
+          userId: String(dbUser._id),
           bio: dbUser.bio || null,
           followersCount: typeof dbUser.followersCount === "number" ? dbUser.followersCount : null,
           followingCount: typeof dbUser.followingCount === "number" ? dbUser.followingCount : null,
