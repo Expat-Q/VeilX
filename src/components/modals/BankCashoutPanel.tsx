@@ -141,7 +141,10 @@ export function BankCashoutPanel({
   }, [selectedBank, accountNumber]);
 
   const usdEstimate = netZecAmount * (zecPriceUsd > 0 ? zecPriceUsd : 600);
-  const feeUsd = usdEstimate >= 2 && feeBps > 0 ? Math.round(((usdEstimate * feeBps) / 10000) * 100) / 100 : 0;
+  const feeUsd =
+    usdEstimate >= 1 && feeBps > 0
+      ? Math.round(Math.min(Math.max(0.01, (usdEstimate * feeBps) / 10000), usdEstimate * 0.25) * 100) / 100
+      : 0;
   const netUsd = Math.max(0, usdEstimate - feeUsd);
   const estimatedNgn = rateNgnPerUsd > 0 ? Math.round(netUsd * rateNgnPerUsd) : 0;
 

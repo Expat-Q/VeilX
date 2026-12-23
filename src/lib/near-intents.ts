@@ -71,7 +71,9 @@ export function getNearAppFeeBps(): number {
 
 export function getNearFeeRecipient(): string | undefined {
   const val = (process.env.NEAR_INTENTS_FEE_RECIPIENT || "").trim();
-  return val || undefined;
+  if (!val) return undefined;
+  // NEAR Intents requires lowercase hex for EVM-format recipients
+  return val.startsWith("0x") || val.startsWith("0X") ? val.toLowerCase() : val;
 }
 
 function getOneClickHeaders(): Record<string, string> {

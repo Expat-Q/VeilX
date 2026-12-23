@@ -58,12 +58,14 @@ export function getPajBusinessFeeBps(): number {
 /**
  * Computes a safe `businessUSDCFee` in USD for Paj Cash v2.
  * Safety rule: If deposit USD value < businessUSDCFee, Paj marks the order ERROR.
- * We floor to $0 on micro-withdrawals (< $2 USD) and cap strictly below 25% of deposit value.
+ * We floor to $0 on micro-withdrawals (< $1 USD), use at least $0.01 once >= $1,
+ * and cap strictly below 25% of deposit value.
  */
 export function computePajBusinessUsdcFee(usdValue: number, feeBps = getPajBusinessFeeBps()): number {
-  if (!Number.isFinite(usdValue) || usdValue < 2 || feeBps <= 0) return 0;
+  if (!Number.isFinite(usdValue) || usdValue < 1 || feeBps <= 0) return 0;
   const rawFee = (usdValue * feeBps) / 10000;
-  const capped = Math.min(rawFee, usdValue * 0.25);
+  const floored = Math.max(0.01, rawFee);
+  const capped = Math.min(floored, usdValue * 0.25);
   return Math.round(capped * 100) / 100;
 }
 
